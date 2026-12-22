@@ -30,8 +30,8 @@ struct Device: Identifiable, Hashable {
 }
 
 enum Sh {
-    private final class Box: @unchecked Sendable { var data = Data() }
-
+    // Liest beide Pipes per poll() im aufrufenden Thread: nach Timeout bleibt nichts hängen,
+    // auch wenn Kindprozesse die Pipes offen halten.
     static func run(_ args: [String], timeout: TimeInterval = 60) -> (code: Int32, out: String, err: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -41,23 +41,36 @@ enum Sh {
         let exited = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in exited.signal() }
         do { try p.run() } catch { return (127, "", error.localizedDescription) }
-        let outBox = Box(), errBox = Box()
-        let outDone = DispatchGroup(), errDone = DispatchGroup()
-        DispatchQueue.global().async(group: outDone) { outBox.data = o.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global().async(group: errDone) { errBox.data = e.fileHandleForReading.readDataToEndOfFile() }
-        var timedOut = false
-        if exited.wait(timeout: .now() + timeout) == .timedOut {
-            timedOut = true
-            p.terminate()
-            if exited.wait(timeout: .now() + 2) == .timedOut { kill(p.processIdentifier, SIGKILL); _ = exited.wait(timeout: .now() + 2) }
+        let handles = [o.fileHandleForReading, e.fileHandleForReading]
+        defer { for h in handles { try? h.close() } }
+        var fds = handles.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
+        var data = [Data(), Data()]
+        var buf = [UInt8](repeating: 0, count: 65536)
+        func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        var killAt = now() + timeout
+        var giveUpAt = TimeInterval.infinity
+        var terminated = false, running = true, timedOut = false
+        while running || fds.contains(where: { $0.fd >= 0 }) {
+            if running && exited.wait(timeout: .now()) == .success {
+                running = false
+                giveUpAt = min(giveUpAt, now() + 2)     // Restausgabe abholen
+            }
+            if running && now() >= killAt {
+                if terminated { kill(p.processIdentifier, SIGKILL); killAt = .infinity }
+                else { p.terminate(); terminated = true; timedOut = true; killAt = now() + 2; giveUpAt = now() + 6 }
+            }
+            if now() >= giveUpAt { break }
+            // fd < 0 wird von poll() ignoriert; dann dient der Aufruf nur als kurze Pause.
+            if poll(&fds, nfds_t(fds.count), fds.contains { $0.fd >= 0 } ? 100 : 10) <= 0 { continue }
+            for i in fds.indices where fds[i].fd >= 0 && fds[i].revents != 0 {
+                let n = read(fds[i].fd, &buf, buf.count)
+                if n > 0 { data[i].append(contentsOf: buf[0..<n]) }
+                else if n == 0 || (errno != EINTR && errno != EAGAIN) { fds[i].fd = -1 }
+            }
         }
-        // Kindprozesse können die Pipes offen halten: nicht unbegrenzt warten.
-        let deadline = DispatchTime.now() + 2
-        let outOK = outDone.wait(timeout: deadline) == .success
-        let errOK = errDone.wait(timeout: deadline) == .success
         if timedOut { return (124, "", "Zeitüberschreitung nach \(Int(timeout)) s") }
-        guard outOK, errOK else { return (124, "", "Ausgabe unvollständig") }
-        return (p.terminationStatus, String(decoding: outBox.data, as: UTF8.self), String(decoding: errBox.data, as: UTF8.self))
+        guard !running, fds.allSatisfy({ $0.fd < 0 }) else { return (124, "", "Ausgabe unvollständig") }
+        return (p.terminationStatus, String(decoding: data[0], as: UTF8.self), String(decoding: data[1], as: UTF8.self))
     }
 
     // Für boot/shutdown/erase/delete: unter Last langsam, ein Abbruch mittendrin ist riskant.
