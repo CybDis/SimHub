@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct SimHubApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var store = Store()
+    @State private var store: Store
 
     init() {
         let s = Store()
@@ -109,7 +109,6 @@ struct MenuLabel: View {
 
 struct MenuContent: View {
     @Environment(Store.self) private var store
-    @Environment(\.openWindow) private var openWindow
     @State private var refresh = 0     // erzwingt neues Lesen des Login-Item-Status
 
     private func confirmStopAll(_ n: Int) {
@@ -145,7 +144,6 @@ struct MenuContent: View {
         }
         if !live.isEmpty { Divider() }
         Button("SimHub öffnen") {
-            AppDelegate.openMain = { openWindow(id: "main") }
             AppDelegate.showMain()
         }.keyboardShortcut("o")
         Button("Alle stoppen …") { confirmStopAll(active) }.disabled(active == 0)
