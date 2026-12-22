@@ -6,10 +6,25 @@ struct SimHubApp: App {
     var body: some Scene {
         WindowGroup("SimHub") {
             ContentView().environment(store)
-                .frame(minWidth: 1230, minHeight: 400)
+                .frame(minWidth: 1290, minHeight: 400)
                 .onAppear { store.start() }
         }
     }
+}
+
+// Gemeinsame Maße für Spaltenköpfe und Zeilen.
+enum Col {
+    static let spacing: CGFloat = 8
+    static let status: CGFloat = 90
+    static let nameMin: CGFloat = 150
+    static let runtime: CGFloat = 90
+    static let set: CGFloat = 130
+    static let date: CGFloat = 95
+    static let cpu: CGFloat = 70
+    static let cpuTotal: CGFloat = 80
+    static let mem: CGFloat = 75
+    static let preview: CGFloat = 30
+    static let actions: CGFloat = 256
 }
 
 struct ContentView: View {
@@ -22,6 +37,7 @@ struct ContentView: View {
     @State private var query = ""
     @State private var confirmBulkDelete = false
     @FocusState private var searchFocused: Bool
+    @State private var rowFrame = CGRect.zero     // Lage des Zeileninhalts, inkl. Listenrand und Scrollbalken
     enum SortKey: String { case status, name, runtime, set, created, lastUsed, cpu, cpuTotal, mem }
     @AppStorage("sortKey") private var sortKey: SortKey?
     @AppStorage("sortAscending") private var ascending = true
@@ -34,7 +50,7 @@ struct ContentView: View {
             else { sortKey = nil; ascending = true }
         } label: {
             Text(title + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
-                .frame(minWidth: w, maxWidth: min ? nil : w, alignment: al)
+                .frame(minWidth: w, maxWidth: min ? .infinity : w, alignment: al)
                 .contentShape(Rectangle())   // ganze Spaltenbreite klickbar
         }.buttonStyle(.plain)
     }
@@ -126,18 +142,25 @@ struct ContentView: View {
             }
             Divider()
             ProgressBar()
-            HStack(spacing: 12) {
-                head("Status", .status, 90)
-                head("Gerät", .name, 260, min: true)
-                head("Runtime", .runtime, 90)
-                head("Set", .set, 130)
-                head("Erstellt", .created, 95)
-                head("Zuletzt benutzt", .lastUsed, 95)
-                head("CPU/Kern", .cpu, 70, .trailing)
-                head("CPU gesamt", .cpuTotal, 80, .trailing)
-                head("RAM", .mem, 75, .trailing)
-                Spacer()
-            }.font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 4)
+            HStack(spacing: Col.spacing) {
+                head("Status", .status, Col.status)
+                head("Gerät", .name, Col.nameMin, min: true)
+                head("Runtime", .runtime, Col.runtime)
+                head("Set", .set, Col.set)
+                head("Erstellt", .created, Col.date)
+                head("Zuletzt benutzt", .lastUsed, Col.date)
+                head("CPU/Kern", .cpu, Col.cpu, .trailing)
+                head("CPU gesamt", .cpuTotal, Col.cpuTotal, .trailing)
+                head("RAM", .mem, Col.mem, .trailing)
+                Color.clear.frame(width: Col.preview, height: 1)
+                Color.clear.frame(width: Col.actions, height: 1)
+            }
+            .font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+            .frame(maxWidth: rowFrame.width > 0 ? rowFrame.width : .infinity)     // maxWidth: Fenster bleibt verkleinerbar
+            .padding(.leading, rowFrame.width > 0 ? rowFrame.minX : 16)
+            .padding(.trailing, rowFrame.width > 0 ? 0 : 16)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if !store.loadedOnce {
                 LoadingView()
             } else {
@@ -146,6 +169,11 @@ struct ContentView: View {
                     DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid),
                               act: { store.act($0, d) }, reset: { confirmErase = d }, delete: { confirmDelete = d })
                         .equatable()
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                            // nur x und Breite zählen, sonst löst jedes Scrollen ein Neuzeichnen aus
+                            let row = CGRect(x: frame.minX, y: 0, width: frame.width, height: 0)
+                            if row != rowFrame { rowFrame = row }
+                        }
                 }
             }
             .onDeleteCommand {
@@ -336,22 +364,22 @@ struct DeviceRow: View, Equatable {
 
     var body: some View {
         let d = device
-        return HStack(spacing: 12) {
-            Text(d.statusText).fontWeight(.semibold).frame(width: 90, alignment: .leading)
+        return HStack(spacing: Col.spacing) {
+            Text(d.statusText).fontWeight(.semibold).frame(width: Col.status, alignment: .leading)
             HStack(spacing: 6) {
-                Text(d.name).lineLimit(1)
+                Text(d.name).lineLimit(1).truncationMode(.tail).layoutPriority(1).help(d.name)
                 Text(String(d.udid.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    .help(d.udid)
-            }.frame(minWidth: 260, alignment: .leading)
-            Text(d.runtime).lineLimit(1).frame(width: 90, alignment: .leading)
-            setBadge(d).frame(width: 130, alignment: .leading)
-            Text(fmt(d.created)).frame(width: 95, alignment: .leading).monospacedDigit()
-            Text(fmt(d.lastUsed)).frame(width: 95, alignment: .leading).monospacedDigit()
-            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: 70, alignment: .trailing).monospacedDigit()
+                    .lineLimit(1).help(d.udid)
+            }.frame(minWidth: Col.nameMin, maxWidth: .infinity, alignment: .leading)
+            Text(d.runtime).lineLimit(1).frame(width: Col.runtime, alignment: .leading)
+            setBadge(d).frame(width: Col.set, alignment: .leading)
+            Text(fmt(d.created)).lineLimit(1).minimumScaleFactor(0.8).frame(width: Col.date, alignment: .leading).monospacedDigit()
+            Text(fmt(d.lastUsed)).lineLimit(1).minimumScaleFactor(0.8).frame(width: Col.date, alignment: .leading).monospacedDigit()
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: Col.cpu, alignment: .trailing).monospacedDigit()
                 .help("Prozent eines Kerns (100 % = 1 Kern voll ausgelastet)")
-            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Self.cores)) : "–").frame(width: 80, alignment: .trailing).monospacedDigit()
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Self.cores)) : "–").frame(width: Col.cpuTotal, alignment: .trailing).monospacedDigit()
                 .help("Prozent der gesamten CPU (alle \(Self.cores) Kerne = 100 %)")
-            Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
+            Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: Col.mem, alignment: .trailing).monospacedDigit()
             Group {
                 switch preview {
                 case .image(let img):
@@ -362,8 +390,7 @@ struct DeviceRow: View, Equatable {
                 case .stale: placeholder("Vorschau veraltet")
                 case .off: Color.clear
                 }
-            }.frame(width: 30, height: 24)
-            Spacer(minLength: 0)
+            }.frame(width: Col.preview, height: 24)
             HStack(spacing: 6) {
                 if d.state == "Booted" {
                     Button("■ Stop") { act("shutdown") }
@@ -373,7 +400,7 @@ struct DeviceRow: View, Equatable {
                 }
                 Button("Reset") { reset() }.disabled(d.state != "Shutdown")
                 Button("Löschen", role: .destructive) { delete() }.disabled(d.state != "Shutdown")
-            }.controlSize(.small).fixedSize().layoutPriority(2).disabled(busy)
+            }.controlSize(.small).fixedSize().frame(width: Col.actions, alignment: .leading).disabled(busy)
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
