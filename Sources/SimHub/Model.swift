@@ -66,14 +66,14 @@ enum Scanner {
         return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: group)) }
     }
 
-    struct Proc { let cpu: Double; let rss: Int; let args: String }
+    struct Proc { let pid: Int; let ppid: Int; let cpu: Double; let rss: Int; let args: String }
 
     static func processes() -> [Proc] {
-        let r = Sh.run(["ps", "-Ao", "pcpu=,rss=,args="])
+        let r = Sh.run(["ps", "-Ao", "pid=,ppid=,pcpu=,rss=,args="])
         return r.out.split(separator: "\n").compactMap { line in
-            let p = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard p.count == 3, let c = Double(p[0]), let m = Int(p[1]) else { return nil }
-            return Proc(cpu: c, rss: m, args: String(p[2]))
+            let p = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
+            guard p.count == 5, let pid = Int(p[0]), let pp = Int(p[1]), let c = Double(p[2]), let m = Int(p[3]) else { return nil }
+            return Proc(pid: pid, ppid: pp, cpu: c, rss: m, args: String(p[4]))
         }
     }
 
@@ -91,13 +91,20 @@ enum Scanner {
                 sets.append((URL(fileURLWithPath: real).lastPathComponent, real))
             }
         }
+        // Ressourcen je Gerät: nur Prozesse unterhalb des launchd_sim dieses Geräts
+        // (nicht jeder Prozess, der die UDID bloß in der Kommandozeile erwähnt, z. B. xcodebuild).
+        var children: [Int: [Proc]] = [:]
+        for p in procs { children[p.ppid, default: []].append(p) }
         var res: [String: (cpu: Double, rss: Int, n: Int)] = [:]
-        for p in procs {
-            for u in Set(matches(udidRE, p.args)) {
-                var r = res[u] ?? (0, 0, 0)
+        for root in procs where root.args.contains("launchd_sim") {
+            guard let u = matches(udidRE, root.args).first else { continue }
+            var r = (cpu: root.cpu, rss: root.rss, n: 1)
+            var stack = children[root.pid] ?? []
+            while let p = stack.popLast() {
                 r.cpu += p.cpu; r.rss += p.rss; r.n += 1
-                res[u] = r
+                stack += children[p.pid] ?? []
             }
+            res[u] = r
         }
         var out: [Device] = []
         for (i, s) in sets.enumerated() {
