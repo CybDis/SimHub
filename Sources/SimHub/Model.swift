@@ -66,15 +66,50 @@ enum Scanner {
         return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: group)) }
     }
 
-    struct Proc { let pid: Int; let ppid: Int; let cpu: Double; let rss: Int; let args: String }
+    struct Proc { let pid: Int; let ppid: Int; let comm: String; var args: String = "" }
+
+    // libproc statt `ps`: deutlich schneller (ps brauchte unter Last >90 s) und liefert
+    // den echten physischen Speicherverbrauch (footprint) statt der doppelt zählenden RSS.
+    static var prevCPU: [Int: UInt64] = [:]
+    static var prevWall: UInt64 = 0
+    static let timebase: mach_timebase_info_data_t = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return t }()
 
     static func processes() -> [Proc] {
-        let r = Sh.run(["ps", "-Ao", "pid=,ppid=,pcpu=,rss=,args="])
-        return r.out.split(separator: "\n").compactMap { line in
-            let p = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-            guard p.count == 5, let pid = Int(p[0]), let pp = Int(p[1]), let c = Double(p[2]), let m = Int(p[3]) else { return nil }
-            return Proc(pid: pid, ppid: pp, cpu: c, rss: m, args: String(p[4]))
+        let cap = Int(proc_listallpids(nil, 0)) + 256
+        var pids = [pid_t](repeating: 0, count: cap)
+        let n = Int(proc_listallpids(&pids, Int32(cap * MemoryLayout<pid_t>.size)))
+        var out: [Proc] = []
+        for pid in pids.prefix(max(n, 0)) where pid > 0 {
+            var info = proc_bsdinfo()
+            let sz = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sz) == sz else { continue }
+            let comm = withUnsafePointer(to: info.pbi_comm) {
+                $0.withMemoryRebound(to: CChar.self, capacity: 16) { String(cString: $0) }
+            }
+            var p = Proc(pid: Int(pid), ppid: Int(info.pbi_ppid), comm: comm)
+            if comm.hasPrefix("launchd_sim") { p.args = procArgs(pid) }
+            out.append(p)
         }
+        return out
+    }
+
+    static func procArgs(_ pid: pid_t) -> String {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return "" }
+        return String(decoding: buf.prefix(size).map { $0 == 0 ? 32 : $0 }, as: UTF8.self)
+    }
+
+    static func usage(_ pid: Int) -> (cpuNs: UInt64, footprint: UInt64)? {
+        var ru = rusage_info_current()
+        let ok = withUnsafeMutablePointer(to: &ru) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid_t(pid), RUSAGE_INFO_CURRENT, $0) }
+        }
+        guard ok == 0 else { return nil }
+        let t = (ru.ri_user_time + ru.ri_system_time) * UInt64(timebase.numer) / UInt64(timebase.denom)
+        return (t, ru.ri_phys_footprint)
     }
 
     static func scan(extraSets: [String], progress: (Double, String) -> Void = { _, _ in }) -> [Device] {
@@ -91,21 +126,30 @@ enum Scanner {
                 sets.append((URL(fileURLWithPath: real).lastPathComponent, real))
             }
         }
-        // Ressourcen je Gerät: nur Prozesse unterhalb des launchd_sim dieses Geräts
-        // (nicht jeder Prozess, der die UDID bloß in der Kommandozeile erwähnt, z. B. xcodebuild).
-        var children: [Int: [Proc]] = [:]
-        for p in procs { children[p.ppid, default: []].append(p) }
+        // Ressourcen je Gerät: alle Prozesse unterhalb des launchd_sim dieses Geräts
+        // (nicht Prozesse, die die UDID nur erwähnen, z. B. xcodebuild -destination).
+        var children: [Int: [Int]] = [:]
+        for p in procs { children[p.ppid, default: []].append(p.pid) }
+        let wall = DispatchTime.now().uptimeNanoseconds
+        let dt = prevWall == 0 ? 0 : Double(wall - prevWall)
+        var newPrev: [Int: UInt64] = [:]
         var res: [String: (cpu: Double, rss: Int, n: Int)] = [:]
-        for root in procs where root.args.contains("launchd_sim") {
+        for root in procs where root.comm.hasPrefix("launchd_sim") {
             guard let u = matches(udidRE, root.args).first else { continue }
-            var r = (cpu: root.cpu, rss: root.rss, n: 1)
-            var stack = children[root.pid] ?? []
-            while let p = stack.popLast() {
-                r.cpu += p.cpu; r.rss += p.rss; r.n += 1
-                stack += children[p.pid] ?? []
+            var cpu = 0.0, mem: UInt64 = 0, n = 0
+            var stack = [root.pid]
+            while let pid = stack.popLast() {
+                n += 1
+                if let us = usage(pid) {
+                    mem += us.footprint
+                    newPrev[pid] = us.cpuNs
+                    if dt > 0, let prev = prevCPU[pid], us.cpuNs >= prev { cpu += Double(us.cpuNs - prev) / dt * 100 }
+                }
+                stack += children[pid] ?? []
             }
-            res[u] = r
+            res[u] = (cpu, Int(mem / 1024), n)   // rss-Feld = KB
         }
+        prevCPU = newPrev; prevWall = wall
         var out: [Device] = []
         for (i, s) in sets.enumerated() {
             progress(0.1 + 0.6 * Double(i) / Double(sets.count), "Lese Set „\(s.label)“ …")
