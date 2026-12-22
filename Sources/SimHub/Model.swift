@@ -149,20 +149,21 @@ enum Scanner {
         return (t, ru.ri_phys_footprint)
     }
 
-    static func scan(extraSets: [String], progress: @Sendable (Double, String) -> Void = { _, _ in }) -> [Device] {
+    // Zweistufig: Prozessliste + CPU laufen immer (billig). Der teure Teil (simctl je Set, stat) nur bei
+    // full, geänderter Menge der launchd_sim-Prozesse, Zwischenzuständen oder nach höchstens 60 s.
+    nonisolated(unsafe) private static var lastFull: [Device] = []
+    nonisolated(unsafe) private static var lastSignature: Set<String> = []
+    nonisolated(unsafe) private static var lastFullAt: UInt64 = 0
+
+    static func scan(extraSets: [String], full: Bool = true, progress: @Sendable (Double, String) -> Void = { _, _ in }) -> [Device] {
         progress(0.02, "Lese Prozesse …")
         let procs = processes()
         progress(0.1, "Prozesse gelesen")
-        var sets: [(label: String, path: String?)] = [("Standard", nil)]
-        var seen = Set<String>([defaultDevices])
-        var cands = [xctestDevices] + extraSets
-        for p in procs { cands += matches(setRE, p.args, group: 1) }
-        for c in cands {
-            let real = URL(fileURLWithPath: c).resolvingSymlinksInPath().path
-            if FileManager.default.fileExists(atPath: real), seen.insert(real).inserted {
-                sets.append((URL(fileURLWithPath: real).lastPathComponent, real))
-            }
-        }
+        let signature = Set(procs.filter { $0.comm.hasPrefix("launchd_sim") }.map { "\($0.pid):\(matches(udidRE, $0.args).first ?? "")" })
+        let now = DispatchTime.now().uptimeNanoseconds
+        let cheap = !full && !lastFull.isEmpty && signature == lastSignature
+            && now - lastFullAt < 60_000_000_000
+            && !lastFull.contains { $0.state == "Booting" || $0.state == "Shutting Down" }
         // Ressourcen je Gerät: alle Prozesse unterhalb des launchd_sim dieses Geräts
         // (nicht Prozesse, die die UDID nur erwähnen, z. B. xcodebuild -destination).
         var children: [Int: [Int]] = [:]
@@ -187,6 +188,26 @@ enum Scanner {
             res[u] = (cpu, Int(mem / 1024), n)   // rss-Feld = KB
         }
         prevCPU = newPrev; prevWall = wall
+        if cheap {
+            // Nur CPU/Speicher der bekannten Geräte erneuern.
+            lastFull = lastFull.map { d in
+                let u = res[d.udid] ?? (0, 0, 0)
+                return Device(udid: d.udid, name: d.name, state: d.state, runtime: d.runtime, setLabel: d.setLabel,
+                              setPath: d.setPath, cpu: u.cpu, memMB: u.rss / 1024, procs: u.n,
+                              created: d.created, lastUsed: d.lastUsed)
+            }
+            return lastFull
+        }
+        var sets: [(label: String, path: String?)] = [("Standard", nil)]
+        var seen = Set<String>([defaultDevices])
+        var cands = [xctestDevices] + extraSets
+        for p in procs { cands += matches(setRE, p.args, group: 1) }
+        for c in cands {
+            let real = URL(fileURLWithPath: c).resolvingSymlinksInPath().path
+            if FileManager.default.fileExists(atPath: real), seen.insert(real).inserted {
+                sets.append((URL(fileURLWithPath: real).lastPathComponent, real))
+            }
+        }
         var out: [Device] = []
         for (i, s) in sets.enumerated() {
             progress(0.1 + 0.9 * Double(i) / Double(sets.count), "Lese Set „\(s.label)“ …")
@@ -206,12 +227,15 @@ enum Scanner {
             }
         }
         // Bewusst ohne Status: Zeilen sollen bei Start/Stop nicht springen.
-        return out.sorted {
+        let sorted = out.sorted {
             if $0.setLabel != $1.setLabel { return $0.setLabel < $1.setLabel }
             if $0.runtime != $1.runtime { return $0.runtime < $1.runtime }
             if $0.name != $1.name { return $0.name < $1.name }
             return $0.udid < $1.udid
         }
+        // Ein Scan mit fehlgeschlagenem simctl (leere Liste) gilt nicht als vollständig.
+        lastFull = sorted; lastSignature = signature; lastFullAt = now
+        return sorted
     }
 
     private nonisolated(unsafe) static var createdCache: [String: Date] = [:]
@@ -288,7 +312,11 @@ private final class Tally: @unchecked Sendable {
 @MainActor
 @Observable
 final class Store {
-    var devices: [Device] = []
+    var devices: [Device] = [] { didSet { updateSummary() } }
+    @ObservationIgnored weak var window: NSWindow?     // vom AppDelegate gesetzt
+    // Für die Menüleiste: wird nur bei Änderung zugewiesen (CPU auf ganze % gerundet).
+    struct Summary: Equatable { var running = 0, booting = 0, cpu = 0 }
+    private(set) var summary = Summary()
     var shots: [String: Shot] = [:]
     var staleShots: Set<String> = []    // Vorschauen älter als 45 s
     var message = ""
@@ -319,10 +347,10 @@ final class Store {
     var progressText = ""
     var loadedOnce = false
     var refreshing = false           // nur manuell ausgelöste Aktualisierung
-    private var stateOverrides: [String: String] = [:]
+    private var stateOverrides: [String: String] = [:] { didSet { updateSummary() } }
     private var busyCounts: [String: Int] = [:]
     func isBusy(_ udid: String) -> Bool { busyCounts[udid] != nil }
-    var hidden: Set<String> = []   // gerade gelöschte Geräte: sofort ausblenden
+    var hidden: Set<String> = [] { didSet { updateSummary() } }   // gerade gelöschte Geräte: sofort ausblenden
     @ObservationIgnored private var pending = 0
     var visible: [Device] {
         devices.compactMap { d in
@@ -339,12 +367,17 @@ final class Store {
     @ObservationIgnored private var pins: [String: (epoch: Int, state: String?)] = [:]
     @ObservationIgnored private var epoch = 0      // zählt abgeschlossene Geräte-Aktionen
     @ObservationIgnored private var windowVisible = false
+    @ObservationIgnored private var forceFull = false     // nächster Scan muss voll sein (Aktion, Fenster sichtbar)
 
     nonisolated static let cores = ProcessInfo.processInfo.activeProcessorCount
-    // Für die Menüleiste; totalCPU entspricht der Spalte „CPU gesamt“ (Summe der Zeilenwerte).
-    var runningCount: Int { visible.filter { $0.state == "Booted" }.count }
-    var bootingCount: Int { visible.filter { $0.state == "Booting" }.count }
-    var totalCPU: Double { visible.reduce(0) { $0 + $1.cpu } / Double(Self.cores) }
+    // CPU entspricht der Spalte „CPU gesamt“ (Summe der Zeilenwerte).
+    private func updateSummary() {
+        let v = visible
+        let s = Summary(running: v.filter { $0.state == "Booted" }.count,
+                        booting: v.filter { $0.state == "Booting" }.count,
+                        cpu: Int((v.reduce(0) { $0 + $1.cpu } / Double(Self.cores)).rounded()))
+        if s != summary { summary = s }
+    }
 
     func start() {
         guard loop == nil else { return }
@@ -373,7 +406,7 @@ final class Store {
 
     // Sichtbar heißt: nicht minimiert, verdeckt oder auf einem anderen Space (auch ohne Vordergrund).
     private func updateVisibility() {
-        let visible = NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) }
+        let visible = window?.occlusionState.contains(.visible) ?? false
         guard visible != windowVisible else { return }
         windowVisible = visible
         shotsAllowed.value = visible
@@ -403,12 +436,15 @@ final class Store {
 
     func refresh() {
         needsRescan = true
+        forceFull = true
         sleeper?.cancel()
     }
 
     private func scanOnce() async {
         let manual = refreshing
         let start = epoch
+        let full = windowVisible || forceFull || !loadedOnce
+        forceFull = false
         if !busy && !loadedOnce { report(0, "Starte …") }
         let rep: @Sendable (Double, String) -> Void = { v, t in
             DispatchQueue.main.async {     // FIFO, anders als Task { @MainActor }
@@ -419,8 +455,8 @@ final class Store {
             }
         }
         let (devs, ls) = await withCheckedContinuation { (c: CheckedContinuation<([Device], String), Never>) in
-            Scanner.queue.async {
-                let devs = Scanner.scan(extraSets: [], progress: rep)
+            Scanner.queue.async(qos: full ? .userInitiated : .utility) {
+                let devs = Scanner.scan(extraSets: [], full: full, progress: rep)
                 var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
                 c.resume(returning: (devs, String(format: "%.1f / %.1f / %.1f", l[0], l[1], l[2])))
             }

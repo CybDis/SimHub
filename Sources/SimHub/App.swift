@@ -1,15 +1,13 @@
 import SwiftUI
 import ServiceManagement
 
-// Hält die App nach dem Schließen des Fensters am Leben und steuert das Dock-Icon:
-// Fenster zu → .accessory (nur Menüleiste), Fenster auf → .regular.
+// Besitzt Store und Hauptfenster (AppKit-eigen, einmal erzeugt und wiederverwendet).
+// Fenster zu → .accessory (nur Menüleiste), Fenster auf → .regular (Dock-Icon).
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    static var store: Store?
-    static weak var mainWindow: NSWindow?
-    static var openMain: (() -> Void)?
-    // Login-Item-Start: kein Fenster zeigen. Wird vom ersten Fenster einmalig verbraucht.
-    static var launchedAsLoginItem = false
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let store = Store()
+    private(set) var window: NSWindow?
+    private var launchedAsLoginItem = false
 
     func applicationWillFinishLaunching(_ note: Notification) {
         // Beim Start über SMAppService trägt das Open-Event propData 'lgit' (keyAELaunchedAsLoginItem).
@@ -18,96 +16,132 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let event = NSAppleEventManager.shared().currentAppleEvent
         if event?.eventID == AEEventID(kAEOpenApplication),
            event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == 0x6C676974 /* 'lgit' */ {
-            Self.launchedAsLoginItem = true
+            launchedAsLoginItem = true
             NSApp.setActivationPolicy(.accessory)
-        }
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
-            MainActor.assumeIsolated {
-                guard let w = n.object as? NSWindow, w === AppDelegate.mainWindow else { return }
-                NSApp.setActivationPolicy(.accessory)
-            }
         }
     }
 
-    func applicationDidFinishLaunching(_ note: Notification) { Self.store?.start() }
+    func applicationDidFinishLaunching(_ note: Notification) {
+        installMainMenu()
+        store.start()
+        if !launchedAsLoginItem { showMain() }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { Self.showMain() }
+        if !hasVisibleWindows { showMain() }
         return false
     }
 
-    static func showMain() {
+    func showMain() {
         NSApp.setActivationPolicy(.regular)
-        openMain?()
+        let w = window ?? makeWindow()
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let host = NSHostingController(rootView: ContentView().environment(store).frame(minWidth: 1290, minHeight: 400))
+        let w = NSWindow(contentViewController: host)
+        w.title = "SimHub"
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        w.isReleasedWhenClosed = false
+        w.isRestorable = false
+        w.delegate = self
+        w.setContentSize(NSSize(width: 1300, height: 700))
+        w.center()                              // Erststart; ein gespeicherter Rahmen überschreibt das
+        w.setFrameAutosaveName("SimHub.main")
+        window = w
+        store.window = w
+        return w
+    }
+
+    func windowWillClose(_ note: Notification) {
+        // Beim Schließen ist das Fenster noch sichtbar: erst danach prüfen.
+        DispatchQueue.main.async { [self] in
+            if window?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+        }
+    }
+
+    // Ohne Window-Scene gibt es kein verlässliches Standardmenü: ⌘W/⌘Q und Bearbeiten (Suchfeld) selbst anlegen.
+    private func installMainMenu() {
+        func item(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let m = NSMenu(title: title)
+            items.forEach { m.addItem($0) }
+            let i = NSMenuItem(); i.submenu = m
+            return i
+        }
+        let main = NSMenu()
+        main.addItem(submenu("SimHub", [
+            item("SimHub ausblenden", #selector(NSApplication.hide(_:)), "h"),
+            .separator(),
+            item("SimHub beenden", #selector(NSApplication.terminate(_:)), "q"),
+        ]))
+        main.addItem(submenu("Bearbeiten", [
+            item("Widerrufen", Selector(("undo:")), "z"),
+            item("Wiederholen", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Ausschneiden", #selector(NSText.cut(_:)), "x"),
+            item("Kopieren", #selector(NSText.copy(_:)), "c"),
+            item("Einsetzen", #selector(NSText.paste(_:)), "v"),
+            item("Alles auswählen", #selector(NSText.selectAll(_:)), "a"),
+        ]))
+        main.addItem(submenu("Fenster", [
+            item("Schließen", #selector(NSWindow.performClose(_:)), "w"),
+            item("Im Dock ablegen", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        ]))
+        NSApp.mainMenu = main
     }
 }
 
 @main
 struct SimHubApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var store: Store
 
-    init() {
-        let s = Store()
-        _store = State(initialValue: s)
-        AppDelegate.store = s
-    }
-
+    // Einzige Scene: das Hauptfenster gehört dem AppDelegate.
     var body: some Scene {
-        Window("SimHub", id: "main") {
-            ContentView().environment(store)
-                .frame(minWidth: 1290, minHeight: 400)
-                .background(MainWindowProbe())
-        }
         MenuBarExtra {
-            MenuContent().environment(store)
+            MenuContent(delegate: delegate).environment(delegate.store)
         } label: {
-            MenuLabel().environment(store)
+            MenuLabel().environment(delegate.store)
         }
         .menuBarExtraStyle(.menu)
     }
 }
 
-// Merkt sich das Hauptfenster und schließt es beim Login-Item-Start.
-struct MainWindowProbe: NSViewRepresentable {
-    final class Probe: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            AppDelegate.mainWindow = window
-            if AppDelegate.launchedAsLoginItem {
-                AppDelegate.launchedAsLoginItem = false
-                DispatchQueue.main.async { window.close() }
-            }
-        }
-    }
-    func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ view: Probe, context: Context) {}
-}
-
 struct MenuLabel: View {
     @Environment(Store.self) private var store
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let r = store.runningCount, b = store.bootingCount
+        let s = store.summary
         HStack(spacing: 4) {
-            Image(systemName: r + b > 0 ? "iphone.radiowaves.left.and.right" : "iphone")
-            if r + b > 0 {
-                let cpu = store.totalCPU
-                Text("\(b > 0 ? "\(r)+\(b)" : "\(r)") · \(cpu > 80 ? "⚠︎ " : "")\(Int(cpu.rounded())) %").monospacedDigit()
+            Image(systemName: s.running + s.booting > 0 ? "iphone.radiowaves.left.and.right" : "iphone")
+            if s.running + s.booting > 0 {
+                Text("\(s.booting > 0 ? "\(s.running)+\(s.booting)" : "\(s.running)") · \(s.cpu > 80 ? "⚠︎ " : "")\(s.cpu) %").monospacedDigit()
             } else {
                 Text("–")
             }
         }
-        .task { AppDelegate.openMain = { openWindow(id: "main") } }
     }
 }
 
+// Alert vor allen anderen Fenstern, auch wenn die App im Hintergrund (.accessory) läuft.
+@MainActor
+func presentAlert(_ a: NSAlert) -> NSApplication.ModalResponse {
+    NSApp.activate()
+    a.window.level = .floating
+    return a.runModal()
+}
+
 struct MenuContent: View {
+    let delegate: AppDelegate
     @Environment(Store.self) private var store
     @State private var refresh = 0     // erzwingt neues Lesen des Login-Item-Status
 
@@ -117,8 +151,7 @@ struct MenuContent: View {
         a.informativeText = "Laufende UI-Tests (xcodebuild) können dadurch abbrechen."
         a.addButton(withTitle: "Alle stoppen"); a.addButton(withTitle: "Abbrechen")
         a.buttons[0].hasDestructiveAction = true
-        NSApp.activate()
-        if a.runModal() == .alertFirstButtonReturn { store.stopAll() }
+        if presentAlert(a) == .alertFirstButtonReturn { store.stopAll() }
     }
 
     private var loginItem: Binding<Bool> {
@@ -128,7 +161,7 @@ struct MenuContent: View {
                 let a = NSAlert()
                 a.messageText = "Start bei Anmeldung nicht änderbar"
                 a.informativeText = error.localizedDescription
-                NSApp.activate(); a.runModal()
+                _ = presentAlert(a)
             }
             refresh += 1
         })
@@ -137,14 +170,14 @@ struct MenuContent: View {
     var body: some View {
         let live = store.visible.filter { $0.state == "Booted" || $0.state == "Booting" }
         let active = store.visible.filter { $0.isRunning }.count
-        Text("\(store.runningCount) Simulatoren aktiv · CPU \(Int(store.totalCPU.rounded())) %")
+        Text("\(store.summary.running) Simulatoren aktiv · CPU \(store.summary.cpu) %")
         Divider()
         ForEach(live) { d in
             Text("\(d.state == "Booted" ? "●" : "◐") \(d.name)  \(d.runtime)  \(Int((d.cpu / Double(Store.cores)).rounded())) %")
         }
         if !live.isEmpty { Divider() }
         Button("SimHub öffnen") {
-            AppDelegate.showMain()
+            delegate.showMain()
         }.keyboardShortcut("o")
         Button("Alle stoppen …") { confirmStopAll(active) }.disabled(active == 0)
         Divider()
@@ -152,6 +185,7 @@ struct MenuContent: View {
         Button("SimHub beenden") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
+
 
 // Gemeinsame Maße für Spaltenköpfe und Zeilen.
 enum Col {
