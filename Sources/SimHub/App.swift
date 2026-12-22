@@ -21,9 +21,10 @@ struct ContentView: View {
     @State private var selection = Set<String>()
     @State private var query = ""
     @State private var confirmBulkDelete = false
-    enum SortKey { case status, name, runtime, set, created, lastUsed, cpu, cpuTotal, mem }
-    @State private var sortKey: SortKey? = nil
-    @State private var ascending = true
+    @FocusState private var searchFocused: Bool
+    enum SortKey: String { case status, name, runtime, set, created, lastUsed, cpu, cpuTotal, mem }
+    @AppStorage("sortKey") private var sortKey: SortKey?
+    @AppStorage("sortAscending") private var ascending = true
 
     func head(_ title: String, _ key: SortKey, _ w: CGFloat, _ al: Alignment = .leading, min: Bool = false) -> some View {
         Button {
@@ -33,6 +34,16 @@ struct ContentView: View {
                 .frame(minWidth: w, maxWidth: min ? nil : w, alignment: al)
                 .contentShape(Rectangle())   // ganze Spaltenbreite klickbar
         }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func emptyState(running: Int, total: Int) -> some View {
+        if total == 0 {
+            ContentUnavailableView("Keine Simulatoren gefunden", systemImage: "iphone.slash")
+        } else if store.onlyRunning && running == 0 {
+            ContentUnavailableView("Keine laufenden Simulatoren", systemImage: "stop.circle")
+        } else {
+            ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass")
+        }
     }
 
     private func presence(_ item: Binding<Device?>) -> Binding<Bool> {
@@ -87,7 +98,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190)
+                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190).focused($searchFocused)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary)
                     }
@@ -134,11 +145,20 @@ struct ContentView: View {
                         .equatable()
                 }
             }
+            .onDeleteCommand {
+                if selected.contains(where: { $0.state == "Shutdown" }) { confirmBulkDelete = true }
+            }
+            .overlay { if shown.isEmpty { emptyState(running: running, total: visible.count) } }
             }
             Divider()
             Footer()
         }
         .environment(\.defaultMinListRowHeight, 22)
+        .background {
+            // Unsichtbarer Knopf, nur für ⌘F
+            Button("Suchen") { searchFocused = true }
+                .keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+        }
         .onChange(of: store.devices) { _, devices in
             let kept = selection.intersection(devices.map(\.udid))
             if kept != selection { selection = kept }
@@ -146,6 +166,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button { store.refreshManually() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r").help("Aktualisieren (⌘R)")
                 Button(role: .destructive) { confirmStopAll = true } label: { Label("Alle stoppen", systemImage: "stop.fill") }
                     .disabled(running == 0)
                 Button(role: .destructive) { confirmPurge = true } label: { Label("Test-Klone löschen", systemImage: "trash") }

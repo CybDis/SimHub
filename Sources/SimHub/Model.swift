@@ -281,10 +281,13 @@ final class Store {
     var message = ""
     var load = ""
     var updated = Date()
-    var onlyRunning = false
-    var showPreview = true {
+    var onlyRunning = UserDefaults.standard.bool(forKey: "onlyRunning") {
+        didSet { UserDefaults.standard.set(onlyRunning, forKey: "onlyRunning") }
+    }
+    var showPreview = UserDefaults.standard.object(forKey: "showPreview") as? Bool ?? true {
         didSet {
             guard showPreview != oldValue else { return }
+            UserDefaults.standard.set(showPreview, forKey: "showPreview")
             shotGeneration += 1
             lastShot = .distantPast
             if showPreview { tried = []; fetchShots() } else { shots = [:]; staleShots = [] }
