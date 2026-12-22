@@ -192,9 +192,8 @@ enum Scanner {
                 }
             }
         }
+        // Bewusst ohne Status: Zeilen sollen bei Start/Stop nicht springen.
         return out.sorted {
-            let a = Device.stateOrder[$0.state] ?? 9, b = Device.stateOrder[$1.state] ?? 9
-            if a != b { return a < b }
             if $0.setLabel != $1.setLabel { return $0.setLabel < $1.setLabel }
             if $0.runtime != $1.runtime { return $0.runtime < $1.runtime }
             if $0.name != $1.name { return $0.name < $1.name }
@@ -278,7 +277,9 @@ final class Store {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
     @ObservationIgnored private var needsRescan = false
-    @ObservationIgnored private var generation = 0      // steigt nach jeder Aktion; ältere Scans werden verworfen
+    // Lokal bekannter Stand nach einer Aktion (state nil = gelöscht), gilt gegenüber älteren Scans.
+    @ObservationIgnored private var pins: [String: (epoch: Int, state: String?)] = [:]
+    @ObservationIgnored private var epoch = 0      // zählt abgeschlossene Geräte-Aktionen
     @ObservationIgnored private var appActive = true
 
     func start() {
@@ -329,7 +330,7 @@ final class Store {
 
     private func scanOnce() async {
         let manual = refreshing
-        let gen = generation
+        let start = epoch
         if !busy && !loadedOnce { report(0, "Starte …") }
         let rep: @Sendable (Double, String) -> Void = { v, t in
             DispatchQueue.main.async {     // FIFO, anders als Task { @MainActor }
@@ -346,11 +347,20 @@ final class Store {
                 c.resume(returning: (devs, String(format: "%.1f / %.1f / %.1f", l[0], l[1], l[2])))
             }
         }
-        guard gen == generation else { needsRescan = true; return }
-        if devices != devs { devices = devs }
-        load = ls; updated = Date(); loadedOnce = true
+        // Ein nach dem Abschluss gestarteter Scan löst die Anheftung ab.
+        pins = pins.filter { $0.value.epoch > start }
+        let merged = devs.compactMap { d in
+            guard let pin = pins[d.udid] else { return d }
+            guard let state = pin.state else { return nil }
+            var copy = d; copy.state = state
+            return copy
+        }
+        // Nur bei Änderungen zuweisen, sonst wird die Liste unnötig neu berechnet.
+        if devices != merged { devices = merged }
+        load = ls; updated = Date()
+        if !loadedOnce { loadedOnce = true }
         if manual { refreshing = false }
-        if !busy { report(nil) }
+        if !busy && progress != nil { report(nil) }
         pruneShots()
         fetchShots()
     }
@@ -487,13 +497,16 @@ final class Store {
     }
 
     private func complete(_ id: String, ok: Bool, state: String?, delete: Bool) {
-        generation += 1     // laufende ältere Scans dürfen diesen Stand nicht überschreiben
+        epoch += 1
         if ok {
             if delete {
+                pins[id] = (epoch, nil)
                 devices.removeAll { $0.udid == id }
-            } else if let state, let i = devices.firstIndex(where: { $0.udid == id }) {
+            } else if let state {
                 // Bis zum Folgescan nicht auf den alten Status zurückspringen.
-                devices[i].state = state == "Shutting Down" ? "Shutdown" : state
+                let done = state == "Shutting Down" ? "Shutdown" : state
+                pins[id] = (epoch, done)
+                if let i = devices.firstIndex(where: { $0.udid == id }) { devices[i].state = done }
             }
         }
         if delete { hidden.remove(id) }   // bei Fehler erscheint die Zeile wieder
@@ -503,7 +516,6 @@ final class Store {
     }
 
     private func finish(_ l: String, job: Job, state: String?, hide: Set<String>, result r: (code: Int32, out: String, err: String)) {
-        generation += 1
         pending -= 1; busy = pending > 0
         let ok = r.code == 0 || r.code == 149 || r.code == 164
         message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"

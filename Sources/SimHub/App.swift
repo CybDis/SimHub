@@ -83,8 +83,7 @@ struct ContentView: View {
 
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Text("\(running) aktiv / \(visible.count) gesamt" + (query.isEmpty ? "" : " · \(shown.count) Treffer")).font(.headline)
-                Text("Load \(store.load)").foregroundStyle(.secondary)
+                HeaderStatus(running: running, total: visible.count, hits: query.isEmpty ? nil : shown.count)
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -112,14 +111,7 @@ struct ContentView: View {
                 }.padding(.horizontal, 12).padding(.vertical, 5).background(.quaternary)
             }
             Divider()
-            HStack(spacing: 10) {
-                ProgressView(value: store.progress ?? 1).frame(maxWidth: 260)
-                Text(store.progress == nil ? " " : "\(Int((store.progress ?? 0) * 100)) % · \(store.progressText)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-            }
-            .opacity(store.progress == nil ? 0 : 1)
-            .padding(.horizontal, 12).padding(.vertical, 4)
+            ProgressBar()
             HStack(spacing: 12) {
                 head("Status", .status, 90)
                 head("Gerät", .name, 260, min: true)
@@ -133,10 +125,7 @@ struct ContentView: View {
                 Spacer()
             }.font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 4)
             if !store.loadedOnce {
-                VStack(spacing: 10) {
-                    ProgressView(value: store.progress ?? 0).frame(width: 300)
-                    Text("Lade Simulatoren … \(store.progressText)").foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingView()
             } else {
             List(selection: $selection) {
                 ForEach(shown) { d in
@@ -147,15 +136,7 @@ struct ContentView: View {
             }
             }
             Divider()
-            HStack {
-                Text(store.message).lineLimit(1).foregroundStyle(.secondary)
-                Spacer()
-                if store.refreshing {
-                    ProgressView().controlSize(.small)
-                    Text("Aktualisiere …").foregroundStyle(.secondary)
-                }
-                Text("Stand \(store.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
-            }.padding(8).font(.caption)
+            Footer()
         }
         .environment(\.defaultMinListRowHeight, 22)
         .onChange(of: store.devices) { _, devices in
@@ -198,6 +179,61 @@ struct ContentView: View {
             Button("Zurücksetzen", role: .destructive) { store.act("erase", d) }
             Button("Abbrechen", role: .cancel) {}
         } message: { _ in Text("Löscht alle Daten und Apps auf diesem Simulator.") }
+    }
+}
+
+// Eigene Views, damit häufige Updates (Load, Zeitstempel, Fortschritt) nicht die ganze Liste neu berechnen.
+struct HeaderStatus: View {
+    @Environment(Store.self) private var store
+    let running: Int
+    let total: Int
+    let hits: Int?
+
+    var body: some View {
+        Text("\(running) aktiv / \(total) gesamt" + (hits.map { " · \($0) Treffer" } ?? "")).font(.headline)
+        Text("Load \(store.load)").foregroundStyle(.secondary)
+    }
+}
+
+struct ProgressBar: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView(value: store.progress ?? 1).frame(maxWidth: 260)
+            Text(store.progress == nil ? " " : "\(Int((store.progress ?? 0) * 100)) % · \(store.progressText)")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Spacer()
+        }
+        .opacity(store.progress == nil ? 0 : 1)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+}
+
+struct LoadingView: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView(value: store.progress ?? 0).frame(width: 300)
+            Text("Lade Simulatoren … \(store.progressText)").foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct Footer: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        HStack {
+            Text(store.message).lineLimit(1).foregroundStyle(.secondary).help(store.message)
+            Spacer()
+            if store.refreshing {
+                ProgressView().controlSize(.small)
+                Text("Aktualisiere …").foregroundStyle(.secondary)
+            }
+            Text("Stand \(store.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+        }.padding(8).font(.caption)
     }
 }
 
