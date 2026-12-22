@@ -233,11 +233,30 @@ enum Scanner {
     }
 }
 
+enum Preview {
+    case off, loading, stale, image(NSImage)
+}
+
+struct Shot {
+    let image: NSImage
+    let taken: Date
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = true
+    var value: Bool {
+        get { lock.withLock { on } }
+        set { lock.withLock { on = newValue } }
+    }
+}
+
 @MainActor
 @Observable
 final class Store {
     var devices: [Device] = []
-    var shots: [String: NSImage] = [:]
+    var shots: [String: Shot] = [:]
+    var staleShots: Set<String> = []    // Vorschauen älter als 45 s
     var message = ""
     var load = ""
     var updated = Date()
@@ -247,12 +266,14 @@ final class Store {
             guard showPreview != oldValue else { return }
             shotGeneration += 1
             lastShot = .distantPast
-            if showPreview { fetchShots() } else { shots = [:] }
+            if showPreview { tried = []; fetchShots() } else { shots = [:]; staleShots = [] }
         }
     }
     @ObservationIgnored private var shooting = false
     @ObservationIgnored private var lastShot = Date.distantPast
     @ObservationIgnored private var shotGeneration = 0
+    @ObservationIgnored private var tried: Set<String> = []      // seit der letzten Runde schon angefragt
+    private let shotsAllowed = Flag()       // auch für bereits eingereihte Screenshots
     private let shotQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .utility; return q
     }()
@@ -284,6 +305,8 @@ final class Store {
 
     func start() {
         guard loop == nil else { return }
+        appActive = NSApp.isActive
+        shotsAllowed.value = appActive
         observeActivity()
         loop = Task {
             while !Task.isCancelled {
@@ -299,8 +322,14 @@ final class Store {
         for (name, active) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
             _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.appActive = active
-                    if active { self?.sleeper?.cancel() }
+                    guard let self else { return }
+                    self.appActive = active
+                    self.shotsAllowed.value = active
+                    guard active else { return }
+                    self.lastShot = .distantPast
+                    self.updateStaleShots()
+                    self.fetchShots()
+                    self.sleeper?.cancel()
                 }
             }
         }
@@ -362,30 +391,45 @@ final class Store {
         if manual { refreshing = false }
         if !busy && progress != nil { report(nil) }
         pruneShots()
+        updateStaleShots()
         fetchShots()
     }
 
     private func pruneShots() {
         let booted = Set(devices.filter { $0.state == "Booted" }.map(\.udid))
-        let stale = shots.keys.filter { !booted.contains($0) }
-        for udid in stale { shots[udid] = nil }
+        tried.formIntersection(booted)
+        let gone = shots.keys.filter { !booted.contains($0) }
+        for udid in gone { shots[udid] = nil }
+    }
+
+    private func updateStaleShots() {
+        let stale = Set(shots.filter { Date().timeIntervalSince($0.value.taken) > 45 }.keys)
+        if stale != staleShots { staleShots = stale }
     }
 
     // Vorschauen laufen getrennt vom Scan, damit langsame Screenshots die Liste nicht aufhalten.
+    // Alle 15 s werden alle erneuert; Geräte ohne Vorschau kommen sofort dran (einmal je Runde).
     private func fetchShots() {
-        guard showPreview, !shooting, Date().timeIntervalSince(lastShot) >= 15 else { return }
+        guard showPreview, appActive, !shooting else { return }
         let booted = devices.filter { $0.state == "Booted" }
-        guard !booted.isEmpty else { return }
-        shooting = true; lastShot = Date()
+        let due = Date().timeIntervalSince(lastShot) >= 15
+        let targets = due ? booted : booted.filter { shots[$0.udid] == nil && !tried.contains($0.udid) }
+        guard !targets.isEmpty else { return }
+        if due { lastShot = Date(); tried = [] }
+        tried.formUnion(targets.map(\.udid))
+        shooting = true
         let gen = shotGeneration
-        for d in booted {
+        let allowed = shotsAllowed
+        for d in targets {
             shotQueue.addOperation {
-                guard let img = Scanner.screenshot(d) else { return }   // alte Vorschau behalten
+                guard allowed.value, let img = Scanner.screenshot(d) else { return }   // alte Vorschau behalten
+                let taken = Date()
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.shotGeneration,
                               self.devices.contains(where: { $0.udid == d.udid && $0.state == "Booted" }) else { return }
-                        self.shots[d.udid] = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+                        self.shots[d.udid] = Shot(image: NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height)), taken: taken)
+                        self.staleShots.remove(d.udid)
                     }
                 }
             }
@@ -394,10 +438,17 @@ final class Store {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.shooting = false
-                    if gen != self.shotGeneration { self.fetchShots() }
+                    // Währenddessen umgeschaltet oder reaktiviert: gleich neu holen.
+                    if self.lastShot == .distantPast { self.fetchShots() }
                 }
             }
         }
+    }
+
+    func preview(for d: Device) -> Preview {
+        guard showPreview else { return .off }
+        if let shot = shots[d.udid] { return staleShots.contains(d.udid) ? .stale : .image(shot.image) }
+        return d.state == "Booted" ? .loading : .off
     }
 
     func act(_ action: String, _ d: Device) {

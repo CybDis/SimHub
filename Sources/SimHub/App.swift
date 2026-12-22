@@ -129,7 +129,7 @@ struct ContentView: View {
             } else {
             List(selection: $selection) {
                 ForEach(shown) { d in
-                    DeviceRow(device: d, thumbnail: store.shots[d.udid], busy: store.isBusy(d.udid),
+                    DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid),
                               act: { store.act($0, d) }, reset: { confirmErase = d }, delete: { confirmDelete = d })
                         .equatable()
                 }
@@ -239,14 +239,32 @@ struct Footer: View {
 
 struct DeviceRow: View, Equatable {
     let device: Device
-    let thumbnail: NSImage?
+    let preview: Preview
     let busy: Bool
     let act: (String) -> Void
     let reset: () -> Void
     let delete: () -> Void
 
     nonisolated static func == (a: DeviceRow, b: DeviceRow) -> Bool {
-        a.device == b.device && a.thumbnail === b.thumbnail && a.busy == b.busy
+        a.device == b.device && a.busy == b.busy && same(a.preview, b.preview)
+    }
+
+    private nonisolated static func same(_ a: Preview, _ b: Preview) -> Bool {
+        switch (a, b) {
+        case (.off, .off), (.loading, .loading), (.stale, .stale): return true
+        case let (.image(x), .image(y)): return x === y
+        default: return false
+        }
+    }
+
+    private func placeholder(_ help: String) -> some View {
+        Image(systemName: "hourglass")
+            .foregroundStyle(.secondary)
+            .frame(width: 30, height: 24)
+            .background(Color.gray.opacity(0.2), in: RoundedRectangle(cornerRadius: 3))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(.gray))
+            .help(help)
+            .accessibilityLabel(help)
     }
 
     private static let cores = ProcessInfo.processInfo.activeProcessorCount
@@ -290,11 +308,15 @@ struct DeviceRow: View, Equatable {
                 .help("Prozent der gesamten CPU (alle \(Self.cores) Kerne = 100 %)")
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
             Group {
-                if let img = thumbnail {
+                switch preview {
+                case .image(let img):
                     Image(nsImage: img).resizable().scaledToFit().frame(height: 24)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary))
                         .help("Vorschau")
-                } else { Color.clear }
+                case .loading: placeholder("Vorschau wird geladen")
+                case .stale: placeholder("Vorschau veraltet")
+                case .off: Color.clear
+                }
             }.frame(width: 30, height: 24)
             Spacer(minLength: 0)
             HStack(spacing: 6) {
