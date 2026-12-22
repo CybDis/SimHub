@@ -24,8 +24,7 @@ enum Col {
     static let cpuTotal: CGFloat = 80
     static let mem: CGFloat = 75
     static let preview: CGFloat = 30
-    static let actions: CGFloat = 184            // Start/Stop, Reset, Löschen
-    static let actionsWithWindow: CGFloat = 250  // zusätzlich „Fenster“
+    static let actions: CGFloat = 184
 }
 
 struct ContentView: View {
@@ -112,8 +111,6 @@ struct ContentView: View {
         let selected = shown.filter { selection.contains($0.id) }
         let running = visible.filter { $0.isRunning }.count
         let idleClones = visible.filter(Store.isIdleClone).count
-        // „Fenster“ gibt es nur für laufende Standard-Geräte; sonst gehört der Platz der Spalte „Gerät“.
-        let actionsWidth = shown.contains { $0.state == "Booted" && $0.setPath == nil } ? Col.actionsWithWindow : Col.actions
 
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -158,7 +155,7 @@ struct ContentView: View {
                 head("CPU gesamt", .cpuTotal, Col.cpuTotal, .trailing)
                 head("RAM", .mem, Col.mem, .trailing)
                 Color.clear.frame(width: Col.preview, height: 1)
-                Color.clear.frame(width: actionsWidth, height: 1)
+                Color.clear.frame(width: Col.actions, height: 1)
             }
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
             .frame(maxWidth: rowFrame.width > 0 ? rowFrame.width : .infinity)     // maxWidth: Fenster bleibt verkleinerbar
@@ -171,7 +168,7 @@ struct ContentView: View {
             } else {
             List(selection: $selection) {
                 ForEach(shown) { d in
-                    DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid), actionsWidth: actionsWidth,
+                    DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid),
                               act: { store.act($0, d) }, reset: { confirmErase = d }, delete: { confirmDelete = d })
                         .equatable()
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
@@ -335,13 +332,12 @@ struct DeviceRow: View, Equatable {
     let device: Device
     let preview: Preview
     let busy: Bool
-    let actionsWidth: CGFloat
     let act: (String) -> Void
     let reset: () -> Void
     let delete: () -> Void
 
     nonisolated static func == (a: DeviceRow, b: DeviceRow) -> Bool {
-        a.device == b.device && a.busy == b.busy && a.actionsWidth == b.actionsWidth && same(a.preview, b.preview)
+        a.device == b.device && a.busy == b.busy && same(a.preview, b.preview)
     }
 
     private nonisolated static func same(_ a: Preview, _ b: Preview) -> Bool {
@@ -417,16 +413,16 @@ struct DeviceRow: View, Equatable {
                 case .off: Color.clear
                 }
             }.frame(width: Col.preview, height: 24)
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if d.state == "Booted" {
                     Button("■ Stop") { act("shutdown") }
                     if d.setPath == nil { Button("Fenster") { act("open") } }
                 } else if d.state == "Shutdown" {
                     Button("▶ Start") { act("boot") }
+                    Button("Reset") { reset() }
+                    Button("Löschen", role: .destructive) { delete() }
                 }
-                Button("Reset") { reset() }.disabled(d.state != "Shutdown")
-                Button("Löschen", role: .destructive) { delete() }.disabled(d.state != "Shutdown")
-            }.controlSize(.small).fixedSize().frame(width: actionsWidth, alignment: .trailing).disabled(busy)
+            }.controlSize(.small).fixedSize().frame(width: Col.actions, alignment: .trailing).disabled(busy)
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
