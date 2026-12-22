@@ -48,7 +48,11 @@ struct ContentView: View {
     var shown: [Device] {
         let base = store.onlyRunning ? store.devices.filter { $0.isRunning } : store.devices
         guard let k = sortKey else { return base }
-        return base.sorted { ascending ? less($0, $1, k) : less($1, $0, k) }
+        return base.sorted { a, b in
+            if less(a, b, k) != less(b, a, k) { return ascending ? less(a, b, k) : less(b, a, k) }
+            if a.name != b.name { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
+            return a.udid < b.udid   // stabile Reihenfolge bei Gleichstand
+        }
     }
     var running: Int { store.devices.filter { $0.isRunning }.count }
     var idleClones: Int { store.devices.filter { $0.setPath != nil && !$0.isRunning }.count }

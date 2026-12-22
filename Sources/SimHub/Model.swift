@@ -122,7 +122,9 @@ enum Scanner {
             let a = order[$0.state] ?? 9, b = order[$1.state] ?? 9
             if a != b { return a < b }
             if $0.setLabel != $1.setLabel { return $0.setLabel < $1.setLabel }
-            return $0.name < $1.name
+            if $0.runtime != $1.runtime { return $0.runtime < $1.runtime }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.udid < $1.udid
         }
     }
 
