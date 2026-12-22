@@ -251,6 +251,27 @@ private final class Flag: @unchecked Sendable {
     }
 }
 
+private struct Callbacks: Sendable {
+    let progress: @Sendable (Double, String) -> Void
+    let done: @Sendable (_ udid: String, _ ok: Bool) -> Void
+}
+
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var failed: [(name: String, err: String)] = []
+    var failures: [(name: String, err: String)] { lock.withLock { failed } }
+
+    // then läuft unter dem Lock, damit der Fortschritt nie rückwärts springt.
+    func add(failed failure: (name: String, err: String)?, then: (Int) -> Void) {
+        lock.withLock {
+            count += 1
+            if let failure { failed.append(failure) }
+            then(count)
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class Store {
@@ -453,7 +474,7 @@ final class Store {
 
     func act(_ action: String, _ d: Device) {
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _, _ in
+        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
             if action == "open" {
                 return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid], timeout: Sh.actionTimeout)
             }
@@ -465,32 +486,12 @@ final class Store {
         let hide: Set<String> = action == "delete" ? Set(devs.map(\.udid)) : []
         let label = ["shutdown": "stoppen", "boot": "starten", "delete": "löschen"][action] ?? action
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        perform("\(devs.count) Geräte \(label)", on: devs, state: state, hide: hide) { rep, done in
-            var fail = 0
-            for (i, d) in devs.enumerated() {
-                rep(Double(i) / Double(max(devs.count, 1)), "\(d.name) (\(i + 1)/\(devs.count))")
-                let r = Sh.simctl(d.setPath, [action, d.udid], timeout: Sh.actionTimeout)
-                let ok = r.code == 0 || r.code == 149 || r.code == 164
-                if !ok { fail += 1 }
-                done(d.udid, ok)
-            }
-            return (Int32(fail), "", "\(fail) fehlgeschlagen")
-        }
+        batch("\(devs.count) Geräte \(label)", action, on: devs, okCodes: [0, 149, 164], state: state, hide: hide)
     }
 
     func stopAll() {
         let running = visible.filter { $0.isRunning }
-        perform("\(running.count) Geräte stoppen", on: running, state: "Shutting Down") { rep, done in
-            var fail = 0
-            for (i, d) in running.enumerated() {
-                rep(Double(i) / Double(max(running.count, 1)), "Stoppe \(d.name) (\(i + 1)/\(running.count))")
-                let r = Sh.simctl(d.setPath, ["shutdown", d.udid], timeout: Sh.actionTimeout)
-                let ok = r.code == 0 || r.code == 149
-                if !ok { fail += 1 }
-                done(d.udid, ok)
-            }
-            return (Int32(fail), "", "\(fail) fehlgeschlagen")
-        }
+        batch("\(running.count) Geräte stoppen", "shutdown", on: running, okCodes: [0, 149], state: "Shutting Down")
     }
 
     // Gemeinsam für Zählung und Löschen: nur gestoppte Geräte aus XCTestDevices, keine anderen --set-Verzeichnisse.
@@ -498,16 +499,42 @@ final class Store {
 
     func deleteIdle() {
         let victims = visible.filter(Self.isIdleClone)
-        perform("\(victims.count) Klone löschen", on: victims, hide: Set(victims.map(\.udid))) { rep, done in
-            var fail = 0
-            for (i, d) in victims.enumerated() {
-                rep(Double(i) / Double(max(victims.count, 1)), "Lösche \(d.name) (\(i + 1)/\(victims.count))")
-                let ok = Sh.simctl(d.setPath, ["delete", d.udid], timeout: Sh.actionTimeout).code == 0
-                if !ok { fail += 1 }
-                done(d.udid, ok)
+        batch("\(victims.count) Klone löschen", "delete", on: victims, okCodes: [0], hide: Set(victims.map(\.udid)))
+    }
+
+    // Sammelaktion mit höchstens 4 gleichzeitigen simctl-Aufrufen.
+    private func batch(_ l: String, _ action: String, on devs: [Device], okCodes: Set<Int32>, state: String? = nil, hide: Set<String> = []) {
+        perform(l, on: devs, state: state, hide: hide) { report in
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 4
+            queue.qualityOfService = .userInitiated
+            let tally = Tally()
+            report.progress(0, "0/\(devs.count)")
+            for d in devs {
+                queue.addOperation {
+                    let r = Sh.simctl(d.setPath, [action, d.udid], timeout: Sh.actionTimeout)
+                    let ok = okCodes.contains(r.code)
+                    tally.add(failed: ok ? nil : (d.name, r.err)) { count in
+                        report.progress(Double(count) / Double(devs.count), "\(d.name) (\(count)/\(devs.count))")
+                    }
+                    report.done(d.udid, ok)
+                }
             }
-            return (Int32(fail), "", "\(fail) fehlgeschlagen")
+            queue.waitUntilAllOperationsAreFinished()
+            let failures = tally.failures
+            return (failures.isEmpty ? 0 : 1, "", Self.describe(failures))
         }
+    }
+
+    private nonisolated static func describe(_ failures: [(name: String, err: String)]) -> String {
+        guard let first = failures.first else { return "" }
+        var names = failures.prefix(3).map { $0.name.count > 30 ? $0.name.prefix(29) + "…" : $0.name }.joined(separator: ", ")
+        if failures.count > 3 { names += " … und \(failures.count - 3) weitere" }
+        // simctl beginnt oft mit einer Zeile, die auf ":" endet; die eigentliche Meldung folgt dann.
+        let lines = first.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var reason = lines.first ?? ""
+        if reason.hasSuffix(":"), lines.count > 1 { reason += " " + lines[1] }
+        return "\(names) fehlgeschlagen" + (reason.isEmpty ? "" : " – \(reason)")
     }
 
     // Noch nicht abgeschlossene Geräte einer Aktion.
@@ -516,7 +543,7 @@ final class Store {
         init(_ ids: [String]) { open = ids }
     }
 
-    private func perform(_ l: String, on targets: [Device], state: String? = nil, hide: Set<String> = [], _ work: @escaping @Sendable (_ rep: @Sendable (Double, String) -> Void, _ done: @Sendable (String, Bool) -> Void) -> (code: Int32, out: String, err: String)) {
+    private func perform(_ l: String, on targets: [Device], state: String? = nil, hide: Set<String> = [], _ work: @escaping @Sendable (Callbacks) -> (code: Int32, out: String, err: String)) {
         let ids = targets.map(\.udid)
         let job = Job(ids)
         pending += 1; busy = true; hidden.formUnion(hide)
@@ -540,7 +567,7 @@ final class Store {
             }
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = work(rep, done)
+            let r = work(Callbacks(progress: rep, done: done))
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finish(l, job: job, state: state, hide: hide, result: r) }
             }
