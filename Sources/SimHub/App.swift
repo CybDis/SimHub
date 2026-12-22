@@ -31,6 +31,7 @@ struct ContentView: View {
         } label: {
             Text(title + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
                 .frame(minWidth: min ? w : w, maxWidth: min ? nil : w, alignment: al)
+                .contentShape(Rectangle())   // ganze Spaltenbreite klickbar
         }.buttonStyle(.plain)
     }
 
