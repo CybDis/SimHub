@@ -256,8 +256,27 @@ struct Footer: View {
                 ProgressView().controlSize(.small)
                 Text("Aktualisiere …").foregroundStyle(.secondary)
             }
-            Text("Stand \(store.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+            UpdateAge(updated: store.updated)
         }.padding(8).font(.caption)
+    }
+}
+
+// Nur dieser Text wird sekündlich neu gezeichnet.
+struct UpdateAge: View {
+    let updated: Date
+
+    private static let time: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    var body: some View {
+        TimelineView(.periodic(from: updated, by: 1)) { context in
+            let s = max(0, Int(context.date.timeIntervalSince(updated).rounded()))
+            Text("Stand " + (s < 60 ? "\(s)s" : "\(s / 60)min \(s % 60)s") + " alt")
+                .monospacedDigit().foregroundStyle(.secondary)
+                .help(Self.time.string(from: updated))
+        }
     }
 }
 
