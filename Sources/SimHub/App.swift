@@ -6,7 +6,7 @@ struct SimHubApp: App {
     var body: some Scene {
         WindowGroup("SimHub") {
             ContentView().environmentObject(store)
-                .frame(minWidth: 1150, minHeight: 400)
+                .frame(minWidth: 1230, minHeight: 400)
                 .onAppear { store.start() }
         }
     }
@@ -115,7 +115,8 @@ struct ContentView: View {
                 head("Set", .set, 130)
                 head("Erstellt", .created, 95)
                 head("Zuletzt benutzt", .lastUsed, 95)
-                head("CPU", .cpu, 55, .trailing)
+                head("CPU/Kern", .cpu, 70, .trailing)
+                head("CPU gesamt", .cpu, 80, .trailing)
                 head("RAM", .mem, 75, .trailing)
                 Spacer()
             }.font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 4)
@@ -207,7 +208,10 @@ struct ContentView: View {
             setBadge(d).frame(width: 130, alignment: .leading)
             Text(fmt(d.created)).frame(width: 95, alignment: .leading).monospacedDigit()
             Text(fmt(d.lastUsed)).frame(width: 95, alignment: .leading).monospacedDigit()
-            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: 55, alignment: .trailing).monospacedDigit()
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: 70, alignment: .trailing).monospacedDigit()
+                .help("Prozent eines Kerns (100 % = 1 Kern voll ausgelastet)")
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(ProcessInfo.processInfo.activeProcessorCount)) : "–").frame(width: 80, alignment: .trailing).monospacedDigit()
+                .help("Prozent der gesamten CPU (alle \(ProcessInfo.processInfo.activeProcessorCount) Kerne = 100 %)")
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
             Group {
                 if let img = store.shots[d.udid] {
