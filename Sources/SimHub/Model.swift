@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 
 struct Device: Identifiable, Hashable {
     var id: String { udid }
@@ -190,11 +191,18 @@ enum Scanner {
         return (created, used)
     }
 
-    static func screenshot(_ d: Device) -> NSImage? {
+    static func screenshot(_ d: Device) -> CGImage? {
         let f = NSTemporaryDirectory() + "simhub-\(d.udid).png"
         defer { try? FileManager.default.removeItem(atPath: f) }
-        guard Sh.simctl(d.setPath, ["io", d.udid, "screenshot", "--type=png", f]).code == 0 else { return nil }
-        return NSImage(contentsOfFile: f)
+        guard Sh.simctl(d.setPath, ["io", d.udid, "screenshot", "--type=png", f]).code == 0,
+              let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: f) as CFURL, nil) else { return nil }
+        // Sofort dekodieren: die Datei wird gleich gelöscht und der Main-Thread soll nichts nachladen.
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary)
     }
 }
 
@@ -206,7 +214,20 @@ final class Store: ObservableObject {
     @Published var load = ""
     @Published var updated = Date()
     @Published var onlyRunning = false
-    @Published var showPreview = true
+    @Published var showPreview = true {
+        didSet {
+            guard showPreview != oldValue else { return }
+            shotGeneration += 1
+            lastShot = .distantPast
+            if showPreview { fetchShots() } else { shots = [:] }
+        }
+    }
+    private var shooting = false
+    private var lastShot = Date.distantPast
+    private var shotGeneration = 0
+    private let shotQueue: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .utility; return q
+    }()
     @Published var busy = false
     @Published var progress: Double? = nil      // nil = nichts aktiv
     @Published var progressText = ""
@@ -234,27 +255,56 @@ final class Store: ObservableObject {
         scanning = true
         refreshing = true
         if !busy && !loadedOnce { report(0, "Starte …") }
-        let preview = showPreview
         Task.detached { [weak self] in
             let rep: @Sendable (Double, String) -> Void = { v, t in
                 DispatchQueue.main.async { guard let self, !self.busy, !self.loadedOnce else { return }; self.report(v, t) }
             }
             let devs = Scanner.scan(extraSets: [], progress: rep)
-            var imgs: [String: NSImage] = [:]
-            let booted = devs.filter { $0.state == "Booted" }
-            if preview {
-                for (i, d) in booted.enumerated() {
-                    rep(0.7 + 0.3 * Double(i) / Double(max(booted.count, 1)), "Vorschau \(d.name) …")
-                    if let img = Scanner.screenshot(d) { imgs[d.udid] = img }
-                }
-            }
             var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
             let ls = String(format: "%.1f / %.1f / %.1f", l[0], l[1], l[2])
             await MainActor.run {
                 guard let self else { return }
-                self.devices = devs; self.shots = imgs; self.load = ls
+                self.devices = devs; self.load = ls
                 self.updated = Date(); self.scanning = false; self.loadedOnce = true; self.refreshing = false
                 if !self.busy { self.report(nil) }
+                self.pruneShots()
+                self.fetchShots()
+            }
+        }
+    }
+
+    private func pruneShots() {
+        let booted = Set(devices.filter { $0.state == "Booted" }.map(\.udid))
+        let stale = shots.keys.filter { !booted.contains($0) }
+        for udid in stale { shots[udid] = nil }
+    }
+
+    // Vorschauen laufen getrennt vom Scan, damit langsame Screenshots die Liste nicht aufhalten.
+    private func fetchShots() {
+        guard showPreview, !shooting, Date().timeIntervalSince(lastShot) >= 15 else { return }
+        let booted = devices.filter { $0.state == "Booted" }
+        guard !booted.isEmpty else { return }
+        shooting = true; lastShot = Date()
+        let gen = shotGeneration
+        for d in booted {
+            shotQueue.addOperation { [weak self] in
+                guard let img = Scanner.screenshot(d) else { return }   // alte Vorschau behalten
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, gen == self.shotGeneration,
+                              self.devices.contains(where: { $0.udid == d.udid && $0.state == "Booted" }) else { return }
+                        self.shots[d.udid] = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+                    }
+                }
+            }
+        }
+        shotQueue.addBarrierBlock { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.shooting = false
+                    if gen != self.shotGeneration { self.fetchShots() }
+                }
             }
         }
     }
