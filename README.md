@@ -4,6 +4,12 @@ A native macOS app (SwiftUI) to monitor and control **all** your iOS and watchOS
 
 ![SimHub](docs/screenshot.png)
 
+## Why SimHub?
+
+Simulators that are started directly – for example by `xcodebuild test`, `xcrun simctl` or scripts – don't show up in Xcode's Device Hub and can't be controlled there. The same goes for the XCTest clones that parallel UI testing creates in their own device set. They keep running in the background, eating CPU and RAM, and you have no simple way to see or stop them.
+
+SimHub finds every simulator in every device set, shows what it's doing and how much it costs, and lets you shut it down, reset or delete it with one click.
+
 ## Features
 
 - **All device sets:** default, `XCTestDevices`, and any other sets detected automatically
@@ -13,6 +19,7 @@ A native macOS app (SwiftUI) to monitor and control **all** your iOS and watchOS
 - **Menu bar:** `📱 3 · 42 %` = running simulators · total CPU; `2+1` = one device booting; `⚠︎` above 80 % CPU
 - **Background mode:** closing the window keeps the app running without a Dock icon; optional launch at login
 - **Lightweight:** without a visible window only a cheap CPU poll runs, no screenshots
+- **English and German:** follows the system language (English by default)
 - **Accessible:** status is always shown with a symbol or text, never by color alone
 
 ## Menu bar
@@ -25,8 +32,6 @@ A native macOS app (SwiftUI) to monitor and control **all** your iOS and watchOS
 | `📱 3 · ⚠︎ 91 %` | high load |
 
 The menu lists the running devices (● running, ◐ booting) and offers *Open SimHub*, *Stop all …*, *Launch at login* and *Quit*. ⌘Q quits the app completely.
-
-> The app's user interface is currently in German.
 
 ## Requirements
 
