@@ -28,7 +28,10 @@ struct ContentView: View {
 
     func head(_ title: String, _ key: SortKey, _ w: CGFloat, _ al: Alignment = .leading, min: Bool = false) -> some View {
         Button {
-            if sortKey == key { ascending.toggle() } else { sortKey = key; ascending = true }
+            // ▲ → ▼ → keine Sortierung
+            if sortKey != key { sortKey = key; ascending = true }
+            else if ascending { ascending = false }
+            else { sortKey = nil; ascending = true }
         } label: {
             Text(title + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
                 .frame(minWidth: w, maxWidth: min ? nil : w, alignment: al)

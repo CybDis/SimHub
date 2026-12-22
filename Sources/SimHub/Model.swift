@@ -338,13 +338,13 @@ final class Store {
     // Lokal bekannter Stand nach einer Aktion (state nil = gelöscht), gilt gegenüber älteren Scans.
     @ObservationIgnored private var pins: [String: (epoch: Int, state: String?)] = [:]
     @ObservationIgnored private var epoch = 0      // zählt abgeschlossene Geräte-Aktionen
-    @ObservationIgnored private var appActive = true
+    @ObservationIgnored private var windowVisible = false
 
     func start() {
         guard loop == nil else { return }
-        appActive = NSApp.isActive
-        shotsAllowed.value = appActive
-        observeActivity()
+        shotsAllowed.value = false
+        observeVisibility()
+        updateVisibility()
         loop = Task {
             while !Task.isCancelled {
                 needsRescan = false
@@ -355,25 +355,27 @@ final class Store {
         }
     }
 
-    private func observeActivity() {
-        for (name, active) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
-            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.appActive = active
-                    self.shotsAllowed.value = active
-                    guard active else { return }
-                    self.lastShot = .distantPast
-                    self.updateStaleShots()
-                    self.fetchShots()
-                    self.sleeper?.cancel()
-                }
-            }
+    private func observeVisibility() {
+        _ = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateVisibility() }
         }
     }
 
+    // Sichtbar heißt: nicht minimiert, verdeckt oder auf einem anderen Space (auch ohne Vordergrund).
+    private func updateVisibility() {
+        let visible = NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) }
+        guard visible != windowVisible else { return }
+        windowVisible = visible
+        shotsAllowed.value = visible
+        guard visible else { return }
+        lastShot = .distantPast
+        updateStaleShots()
+        fetchShots()
+        refresh()
+    }
+
     private func pause() async {
-        let seconds = appActive ? 3 : 15
+        let seconds = windowVisible ? 3 : 15
         let s = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
         sleeper = s
         await s.value
@@ -423,6 +425,7 @@ final class Store {
         }
         // Nur bei Änderungen zuweisen, sonst wird die Liste unnötig neu berechnet.
         if devices != merged { devices = merged }
+        updateVisibility()     // Absicherung, falls eine Benachrichtigung ausbleibt
         load = ls; updated = Date()
         if !loadedOnce { loadedOnce = true }
         if manual { refreshing = false }
@@ -447,7 +450,7 @@ final class Store {
     // Vorschauen laufen getrennt vom Scan, damit langsame Screenshots die Liste nicht aufhalten.
     // Alle 15 s werden alle erneuert; Geräte ohne Vorschau kommen sofort dran (einmal je Runde).
     private func fetchShots() {
-        guard showPreview, appActive, !shooting else { return }
+        guard showPreview, windowVisible, !shooting else { return }
         let booted = devices.filter { $0.state == "Booted" }
         let due = Date().timeIntervalSince(lastShot) >= 15
         let targets = due ? booted : booted.filter { shots[$0.udid] == nil && !tried.contains($0.udid) }
