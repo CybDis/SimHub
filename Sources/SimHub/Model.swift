@@ -340,6 +340,12 @@ final class Store {
     @ObservationIgnored private var epoch = 0      // zählt abgeschlossene Geräte-Aktionen
     @ObservationIgnored private var windowVisible = false
 
+    nonisolated static let cores = ProcessInfo.processInfo.activeProcessorCount
+    // Für die Menüleiste; totalCPU entspricht der Spalte „CPU gesamt“ (Summe der Zeilenwerte).
+    var runningCount: Int { visible.filter { $0.state == "Booted" }.count }
+    var bootingCount: Int { visible.filter { $0.state == "Booting" }.count }
+    var totalCPU: Double { visible.reduce(0) { $0 + $1.cpu } / Double(Self.cores) }
+
     func start() {
         guard loop == nil else { return }
         shotsAllowed.value = false
@@ -359,6 +365,10 @@ final class Store {
         _ = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateVisibility() }
         }
+        // Beim Schließen ist das Fenster noch „sichtbar“: erst danach prüfen.
+        _ = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateVisibility() } }
+        }
     }
 
     // Sichtbar heißt: nicht minimiert, verdeckt oder auf einem anderen Space (auch ohne Vordergrund).
@@ -375,7 +385,7 @@ final class Store {
     }
 
     private func pause() async {
-        let seconds = windowVisible ? 3 : 15
+        let seconds = windowVisible ? 3 : 5
         let s = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
         sleeper = s
         await s.value

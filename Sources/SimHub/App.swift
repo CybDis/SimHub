@@ -1,14 +1,157 @@
 import SwiftUI
+import ServiceManagement
+
+// Hält die App nach dem Schließen des Fensters am Leben und steuert das Dock-Icon:
+// Fenster zu → .accessory (nur Menüleiste), Fenster auf → .regular.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var store: Store?
+    static weak var mainWindow: NSWindow?
+    static var openMain: (() -> Void)?
+    // Login-Item-Start: kein Fenster zeigen. Wird vom ersten Fenster einmalig verbraucht.
+    static var launchedAsLoginItem = false
+
+    func applicationWillFinishLaunching(_ note: Notification) {
+        // Beim Start über SMAppService trägt das Open-Event propData 'lgit' (keyAELaunchedAsLoginItem).
+        // Nicht robuster als das: der Parent ist in beiden Fällen launchd, und SMAppService.status
+        // sagt nur, ob ein Login-Item eingerichtet ist, nicht, ob dieser Start davon kam.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        if event?.eventID == AEEventID(kAEOpenApplication),
+           event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == 0x6C676974 /* 'lgit' */ {
+            Self.launchedAsLoginItem = true
+            NSApp.setActivationPolicy(.accessory)
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
+            MainActor.assumeIsolated {
+                guard let w = n.object as? NSWindow, w === AppDelegate.mainWindow else { return }
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) { Self.store?.start() }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { Self.showMain() }
+        return false
+    }
+
+    static func showMain() {
+        NSApp.setActivationPolicy(.regular)
+        openMain?()
+        NSApp.activate()
+    }
+}
 
 @main
 struct SimHubApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = Store()
+
+    init() {
+        let s = Store()
+        _store = State(initialValue: s)
+        AppDelegate.store = s
+    }
+
     var body: some Scene {
-        WindowGroup("SimHub") {
+        Window("SimHub", id: "main") {
             ContentView().environment(store)
                 .frame(minWidth: 1290, minHeight: 400)
-                .onAppear { store.start() }
+                .background(MainWindowProbe())
         }
+        MenuBarExtra {
+            MenuContent().environment(store)
+        } label: {
+            MenuLabel().environment(store)
+        }
+        .menuBarExtraStyle(.menu)
+    }
+}
+
+// Merkt sich das Hauptfenster und schließt es beim Login-Item-Start.
+struct MainWindowProbe: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            AppDelegate.mainWindow = window
+            if AppDelegate.launchedAsLoginItem {
+                AppDelegate.launchedAsLoginItem = false
+                DispatchQueue.main.async { window.close() }
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
+struct MenuLabel: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let r = store.runningCount, b = store.bootingCount
+        HStack(spacing: 4) {
+            Image(systemName: r + b > 0 ? "iphone.radiowaves.left.and.right" : "iphone")
+            if r + b > 0 {
+                let cpu = store.totalCPU
+                Text("\(b > 0 ? "\(r)+\(b)" : "\(r)") · \(cpu > 80 ? "⚠︎ " : "")\(Int(cpu.rounded())) %").monospacedDigit()
+            } else {
+                Text("–")
+            }
+        }
+        .task { AppDelegate.openMain = { openWindow(id: "main") } }
+    }
+}
+
+struct MenuContent: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
+    @State private var refresh = 0     // erzwingt neues Lesen des Login-Item-Status
+
+    private func confirmStopAll(_ n: Int) {
+        let a = NSAlert()
+        a.messageText = "Alle \(n) laufenden Simulatoren stoppen?"
+        a.informativeText = "Laufende UI-Tests (xcodebuild) können dadurch abbrechen."
+        a.addButton(withTitle: "Alle stoppen"); a.addButton(withTitle: "Abbrechen")
+        a.buttons[0].hasDestructiveAction = true
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn { store.stopAll() }
+    }
+
+    private var loginItem: Binding<Bool> {
+        Binding(get: { _ = refresh; return SMAppService.mainApp.status == .enabled }, set: { on in
+            do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+            catch {
+                let a = NSAlert()
+                a.messageText = "Start bei Anmeldung nicht änderbar"
+                a.informativeText = error.localizedDescription
+                NSApp.activate(); a.runModal()
+            }
+            refresh += 1
+        })
+    }
+
+    var body: some View {
+        let live = store.visible.filter { $0.state == "Booted" || $0.state == "Booting" }
+        let active = store.visible.filter { $0.isRunning }.count
+        Text("\(store.runningCount) Simulatoren aktiv · CPU \(Int(store.totalCPU.rounded())) %")
+        Divider()
+        ForEach(live) { d in
+            Text("\(d.state == "Booted" ? "●" : "◐") \(d.name)  \(d.runtime)  \(Int((d.cpu / Double(Store.cores)).rounded())) %")
+        }
+        if !live.isEmpty { Divider() }
+        Button("SimHub öffnen") {
+            AppDelegate.openMain = { openWindow(id: "main") }
+            AppDelegate.showMain()
+        }.keyboardShortcut("o")
+        Button("Alle stoppen …") { confirmStopAll(active) }.disabled(active == 0)
+        Divider()
+        Toggle("Bei Anmeldung starten", isOn: loginItem)
+        Button("SimHub beenden") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 
@@ -358,7 +501,6 @@ struct DeviceRow: View, Equatable {
             .accessibilityLabel(help)
     }
 
-    private static let cores = ProcessInfo.processInfo.activeProcessorCount
     private static func formatter(_ format: String) -> DateFormatter {
         let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = format
         return f
@@ -399,8 +541,8 @@ struct DeviceRow: View, Equatable {
             Text(fmt(d.lastUsed)).lineLimit(1).minimumScaleFactor(0.8).frame(width: Col.date, alignment: .leading).monospacedDigit()
             Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: Col.cpu, alignment: .trailing).monospacedDigit()
                 .help("Prozent eines Kerns (100 % = 1 Kern voll ausgelastet)")
-            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Self.cores)) : "–").frame(width: Col.cpuTotal, alignment: .trailing).monospacedDigit()
-                .help("Prozent der gesamten CPU (alle \(Self.cores) Kerne = 100 %)")
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Store.cores)) : "–").frame(width: Col.cpuTotal, alignment: .trailing).monospacedDigit()
+                .help("Prozent der gesamten CPU (alle \(Store.cores) Kerne = 100 %)")
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: Col.mem, alignment: .trailing).monospacedDigit()
             Group {
                 switch preview {
