@@ -60,6 +60,9 @@ enum Sh {
         return (p.terminationStatus, String(decoding: outBox.data, as: UTF8.self), String(decoding: errBox.data, as: UTF8.self))
     }
 
+    // Für boot/shutdown/erase/delete: unter Last langsam, ein Abbruch mittendrin ist riskant.
+    static let actionTimeout: TimeInterval = 600
+
     static func simctl(_ set: String?, _ args: [String], timeout: TimeInterval = 60) -> (code: Int32, out: String, err: String) {
         var a = ["xcrun", "simctl"]
         if let s = set { a += ["--set", s] }
@@ -79,6 +82,7 @@ enum Scanner {
     static let udidRE = try! NSRegularExpression(pattern: uuid)
     static let setRE = try! NSRegularExpression(pattern: "(/[^ ]*?)/\(uuid)/data")
     static let home = NSHomeDirectory()
+    static let xctestDevices = URL(fileURLWithPath: home + "/Library/Developer/XCTestDevices").resolvingSymlinksInPath().path
     static var defaultDevices: String { URL(fileURLWithPath: home + "/Library/Developer/CoreSimulator/Devices").resolvingSymlinksInPath().path }
 
     static func matches(_ re: NSRegularExpression, _ s: String, group: Int = 0) -> [String] {
@@ -138,7 +142,7 @@ enum Scanner {
         progress(0.1, "Prozesse gelesen")
         var sets: [(label: String, path: String?)] = [("Standard", nil)]
         var seen = Set<String>([defaultDevices])
-        var cands = [home + "/Library/Developer/XCTestDevices"] + extraSets
+        var cands = [xctestDevices] + extraSets
         for p in procs { cands += matches(setRE, p.args, group: 1) }
         for c in cands {
             let real = URL(fileURLWithPath: c).resolvingSymlinksInPath().path
@@ -328,9 +332,11 @@ final class Store {
         let gen = generation
         if !busy && !loadedOnce { report(0, "Starte …") }
         let rep: @Sendable (Double, String) -> Void = { v, t in
-            Task { @MainActor in
-                guard !self.busy, !self.loadedOnce else { return }
-                self.report(v, t)
+            DispatchQueue.main.async {     // FIFO, anders als Task { @MainActor }
+                MainActor.assumeIsolated {
+                    guard !self.busy, !self.loadedOnce else { return }
+                    self.report(v, t)
+                }
             }
         }
         let (devs, ls) = await withCheckedContinuation { (c: CheckedContinuation<([Device], String), Never>) in
@@ -388,9 +394,9 @@ final class Store {
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
         perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
             if action == "open" {
-                return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid])
+                return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid], timeout: Sh.actionTimeout)
             }
-            return Sh.simctl(d.setPath, [action, d.udid])
+            return Sh.simctl(d.setPath, [action, d.udid], timeout: Sh.actionTimeout)
         }
     }
 
@@ -402,7 +408,7 @@ final class Store {
             var fail = 0
             for (i, d) in devs.enumerated() {
                 rep(Double(i) / Double(max(devs.count, 1)), "\(d.name) (\(i + 1)/\(devs.count))")
-                let r = Sh.simctl(d.setPath, [action, d.udid])
+                let r = Sh.simctl(d.setPath, [action, d.udid], timeout: Sh.actionTimeout)
                 if !(r.code == 0 || r.code == 149 || r.code == 164) { fail += 1 }
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
@@ -415,14 +421,14 @@ final class Store {
             var fail = 0
             for (i, d) in running.enumerated() {
                 rep(Double(i) / Double(max(running.count, 1)), "Stoppe \(d.name) (\(i + 1)/\(running.count))")
-                let r = Sh.simctl(d.setPath, ["shutdown", d.udid]); if r.code != 0 && r.code != 149 { fail += 1 }
+                let r = Sh.simctl(d.setPath, ["shutdown", d.udid], timeout: Sh.actionTimeout); if r.code != 0 && r.code != 149 { fail += 1 }
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
         }
     }
 
-    // Gemeinsam für Zählung und Löschen: gestoppte Geräte aller Nicht-Standard-Sets.
-    nonisolated static func isIdleClone(_ d: Device) -> Bool { d.setPath != nil && !d.isRunning }
+    // Gemeinsam für Zählung und Löschen: nur gestoppte Geräte aus XCTestDevices, keine anderen --set-Verzeichnisse.
+    nonisolated static func isIdleClone(_ d: Device) -> Bool { d.setPath == Scanner.xctestDevices && !d.isRunning }
 
     func deleteIdle() {
         let victims = visible.filter(Self.isIdleClone)
@@ -430,7 +436,7 @@ final class Store {
             var fail = 0
             for (i, d) in victims.enumerated() {
                 rep(Double(i) / Double(max(victims.count, 1)), "Lösche \(d.name) (\(i + 1)/\(victims.count))")
-                if Sh.simctl(d.setPath, ["delete", d.udid]).code != 0 { fail += 1 }
+                if Sh.simctl(d.setPath, ["delete", d.udid], timeout: Sh.actionTimeout).code != 0 { fail += 1 }
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
         }
@@ -445,12 +451,13 @@ final class Store {
         }
         message = "\(l) …"; report(0, l)
         let rep: @Sendable (Double, String) -> Void = { v, t in
-            Task { @MainActor in self.report(v, t) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.report(v, t) } }
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let r = work(rep)
-            Task { @MainActor in
-                self.finish(l, ids: ids, state: state, hide: hide, result: r)
+            // Gleiche Queue wie die Fortschrittsmeldungen: läuft garantiert nach allen.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.finish(l, ids: ids, state: state, hide: hide, result: r) }
             }
         }
     }

@@ -183,9 +183,9 @@ struct ContentView: View {
         .confirmationDialog("Alle \(running) laufenden Simulatoren stoppen?", isPresented: $confirmStopAll) {
             Button("Alle stoppen", role: .destructive) { store.stopAll() }
         } message: { Text("Laufende UI-Tests (xcodebuild) können dadurch abbrechen.") }
-        .confirmationDialog("\(idleClones) gestoppte Test-Klone löschen?", isPresented: $confirmPurge) {
+        .confirmationDialog("\(idleClones) gestoppte Test-Klone aus XCTestDevices löschen?", isPresented: $confirmPurge) {
             Button("Löschen", role: .destructive) { store.deleteIdle() }
-        } message: { Text("Löscht alle gestoppten Geräte aus sämtlichen Sets außer Standard. Xcode legt Test-Klone bei Bedarf neu an.") }
+        } message: { Text("Löscht nur gestoppte Test-Klone aus XCTestDevices. Xcode legt sie bei Bedarf neu an.") }
         .confirmationDialog("\(confirmDelete?.name ?? "") löschen?", isPresented: presence($confirmDelete), presenting: confirmDelete) { d in
             Button("Löschen", role: .destructive) { store.act("delete", d) }
             Button("Abbrechen", role: .cancel) {}
