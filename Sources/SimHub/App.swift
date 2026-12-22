@@ -206,7 +206,7 @@ struct ContentView: View {
             Text(fmt(d.created)).frame(width: 95, alignment: .leading).monospacedDigit()
             Text(fmt(d.lastUsed)).frame(width: 95, alignment: .leading).monospacedDigit()
             Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: 55, alignment: .trailing).monospacedDigit()
-            Text(d.procs > 0 ? "\(d.memMB) MB" : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
+            Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
             Group {
                 if let img = store.shots[d.udid] {
                     Image(nsImage: img).resizable().scaledToFit().frame(height: 80)
