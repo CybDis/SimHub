@@ -1,68 +1,70 @@
 # SimHub
 
-Native macOS-App (SwiftUI) zur Übersicht und Steuerung **aller** iOS- und watchOS-Simulatoren – inklusive der XCTest-Klone, die Xcode und Simulator.app nicht anzeigen. Läuft dezent in der Menüleiste weiter und zeigt dort, wie viele Simulatoren laufen und wie viel CPU sie brauchen.
+A native macOS app (SwiftUI) to monitor and control **all** your iOS and watchOS simulators – including the XCTest clones that Xcode and Simulator.app don't show. It keeps running quietly in the menu bar, showing how many simulators are running and how much CPU they use.
 
 ![SimHub](docs/screenshot.png)
 
-## Funktionen
+## Features
 
-- **Alle Device-Sets:** Standard, `XCTestDevices` und automatisch erkannte weitere Sets
-- **Live-Übersicht:** Status, Runtime, Set, erstellt / zuletzt benutzt, CPU (je Kern und gesamt), RAM, Bildschirmvorschau
-- **Aktionen:** Start, Stop, Reset, Löschen – einzeln oder als Auswahl; „Alle stoppen“, „Test-Klone löschen“
-- **Sortieren und Suchen:** Spalten per Klick sortierbar, Filter „Nur laufende“
-- **Menüleiste:** `📱 3 · 42 %` = laufende Simulatoren · CPU gesamt; `2+1` = ein Gerät bootet; `⚠︎` ab 80 % CPU
-- **Hintergrundbetrieb:** Fenster schließen lässt die App ohne Dock-Symbol weiterlaufen; optional Start bei Anmeldung
-- **Sparsam:** Ohne sichtbares Fenster nur leichtgewichtige CPU-Abfrage, keine Screenshots
-- **Barrierearm:** Status immer mit Symbol oder Text, nie nur über Farbe
+- **All device sets:** default, `XCTestDevices`, and any other sets detected automatically
+- **Live overview:** status, runtime, set, created / last used, CPU (per core and total), RAM, screen preview
+- **Actions:** boot, shut down, reset, delete – individually or for a selection; "Stop all", "Delete test clones"
+- **Sort and search:** click any column header to sort, "Running only" filter
+- **Menu bar:** `📱 3 · 42 %` = running simulators · total CPU; `2+1` = one device booting; `⚠︎` above 80 % CPU
+- **Background mode:** closing the window keeps the app running without a Dock icon; optional launch at login
+- **Lightweight:** without a visible window only a cheap CPU poll runs, no screenshots
+- **Accessible:** status is always shown with a symbol or text, never by color alone
 
-## Menüleiste
+## Menu bar
 
-| Anzeige | Bedeutung |
+| Display | Meaning |
 |---|---|
-| `📱 –` | kein Simulator aktiv |
-| `📱 3 · 42 %` | 3 laufen, zusammen 42 % der gesamten CPU |
-| `📱 2+1 · 30 %` | 2 laufen, 1 bootet |
-| `📱 3 · ⚠︎ 91 %` | hohe Last |
+| `📱 –` | no simulator running |
+| `📱 3 · 42 %` | 3 running, together using 42 % of total CPU |
+| `📱 2+1 · 30 %` | 2 running, 1 booting |
+| `📱 3 · ⚠︎ 91 %` | high load |
 
-Das Menü listet die laufenden Geräte (● läuft, ◐ bootet) und bietet *SimHub öffnen*, *Alle stoppen …*, *Bei Anmeldung starten* und *Beenden*. ⌘Q beendet die App vollständig.
+The menu lists the running devices (● running, ◐ booting) and offers *Open SimHub*, *Stop all …*, *Launch at login* and *Quit*. ⌘Q quits the app completely.
 
-## Voraussetzungen
+> The app's user interface is currently in German.
 
-- macOS 14 (Sonoma) oder neuer
-- Xcode mit Command Line Tools (`xcrun simctl`)
-- zum Bauen: Swift 5.9+
+## Requirements
+
+- macOS 14 (Sonoma) or later
+- Xcode with command line tools (`xcrun simctl`)
+- to build: Swift 5.9+
 
 ## Installation
 
-**Release:** `SimHub-1.0.zip` von der [Releases-Seite](../../releases) laden, entpacken, `SimHub.app` nach `/Programme` ziehen. Die App ist ad-hoc signiert und nicht notarisiert – beim ersten Start daher per Rechtsklick → *Öffnen* bestätigen oder:
+**Release:** download `SimHub-1.0.zip` from the [releases page](../../releases), unzip it and move `SimHub.app` to `/Applications`. The app is ad-hoc signed and not notarized, so on first launch right-click → *Open*, or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SimHub.app
 ```
 
-**Selbst bauen:**
+**Build from source:**
 
 ```sh
 git clone https://github.com/CybDis/SimHub.git
 cd SimHub
-./build.sh          # erzeugt SimHub.app
+./build.sh          # creates SimHub.app
 open SimHub.app
 ```
 
-Standardmäßig wird ad-hoc signiert. Für eine eigene Signatur `SIMHUB_SIGN_ID` setzen – als Umgebungsvariable oder in einer lokalen Datei `build.local` (nicht eingecheckt):
+By default the app is ad-hoc signed. To use your own signing identity, set `SIMHUB_SIGN_ID` – as an environment variable or in a local, untracked file `build.local`:
 
 ```sh
-SIMHUB_SIGN_ID="<SHA-1 oder Name der Identität>"
+SIMHUB_SIGN_ID="<SHA-1 or name of the identity>"
 ```
 
-## Aufbau
+## Project layout
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| `Sources/SimHub/App.swift` | AppDelegate (Hauptfenster, Dock-Verhalten, Menü), Menüleiste, Oberfläche |
-| `Sources/SimHub/Model.swift` | Scanner (`simctl`, Prozess-/CPU-Daten) und Store mit Aktionen |
-| `build.sh` | Release-Build und App-Bundle |
+| `Sources/SimHub/App.swift` | AppDelegate (main window, Dock behavior, menus), menu bar item, UI |
+| `Sources/SimHub/Model.swift` | Scanner (`simctl`, process/CPU data) and store with actions |
+| `build.sh` | Release build and app bundle |
 
-## Lizenz
+## License
 
 [MIT](LICENSE)

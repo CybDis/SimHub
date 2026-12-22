@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Baut SimHub.app (Release).
-# Signatur: SIMHUB_SIGN_ID (Umgebung oder lokale, nicht eingecheckte Datei build.local),
-# sonst ad-hoc ("-").
+# Builds SimHub.app (release).
+# Signing: SIMHUB_SIGN_ID (environment or local, untracked file build.local),
+# otherwise ad-hoc ("-").
 set -e
 cd "$(dirname "$0")"
 [[ -f build.local ]] && source ./build.local
