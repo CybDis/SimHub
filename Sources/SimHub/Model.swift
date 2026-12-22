@@ -10,7 +10,7 @@ struct Device: Identifiable, Hashable {
     var state: String
     let runtime: String
     let setLabel: String
-    let setPath: String?      // nil = Standard-Set
+    let setPath: String?      // nil = default set
     let cpu: Double
     let memMB: Int
     let procs: Int
@@ -21,10 +21,10 @@ struct Device: Identifiable, Hashable {
     var isRunning: Bool { state != "Shutdown" }
     var statusText: String {
         switch state {
-        case "Booted": return "● Läuft"
-        case "Booting": return "◐ Startet"
-        case "Shutting Down": return "◑ Stoppt"
-        default: return "○ Aus"
+        case "Booted": return String(localized: "● Running")
+        case "Booting": return String(localized: "◐ Booting")
+        case "Shutting Down": return String(localized: "◑ Shutting Down")
+        default: return String(localized: "○ Off")
         }
     }
 }
@@ -68,8 +68,8 @@ enum Sh {
                 else if n == 0 || (errno != EINTR && errno != EAGAIN) { fds[i].fd = -1 }
             }
         }
-        if timedOut { return (124, "", "Zeitüberschreitung nach \(Int(timeout)) s") }
-        guard !running, fds.allSatisfy({ $0.fd < 0 }) else { return (124, "", "Ausgabe unvollständig") }
+        if timedOut { return (124, "", String(localized: "Timed out after \(Int(timeout)) s")) }
+        guard !running, fds.allSatisfy({ $0.fd < 0 }) else { return (124, "", String(localized: "Output incomplete")) }
         return (p.terminationStatus, String(decoding: data[0], as: UTF8.self), String(decoding: data[1], as: UTF8.self))
     }
 
@@ -156,9 +156,9 @@ enum Scanner {
     nonisolated(unsafe) private static var lastFullAt: UInt64 = 0
 
     static func scan(extraSets: [String], full: Bool = true, progress: @Sendable (Double, String) -> Void = { _, _ in }) -> [Device] {
-        progress(0.02, "Lese Prozesse …")
+        progress(0.02, String(localized: "Reading processes …"))
         let procs = processes()
-        progress(0.1, "Prozesse gelesen")
+        progress(0.1, String(localized: "Processes read"))
         let signature = Set(procs.filter { $0.comm.hasPrefix("launchd_sim") }.map { "\($0.pid):\(matches(udidRE, $0.args).first ?? "")" })
         let now = DispatchTime.now().uptimeNanoseconds
         let cheap = !full && !lastFull.isEmpty && signature == lastSignature
@@ -198,7 +198,7 @@ enum Scanner {
             }
             return lastFull
         }
-        var sets: [(label: String, path: String?)] = [("Standard", nil)]
+        var sets: [(label: String, path: String?)] = [(String(localized: "Default"), nil)]
         var seen = Set<String>([defaultDevices])
         var cands = [xctestDevices] + extraSets
         for p in procs { cands += matches(setRE, p.args, group: 1) }
@@ -210,7 +210,7 @@ enum Scanner {
         }
         var out: [Device] = []
         for (i, s) in sets.enumerated() {
-            progress(0.1 + 0.9 * Double(i) / Double(sets.count), "Lese Set „\(s.label)“ …")
+            progress(0.1 + 0.9 * Double(i) / Double(sets.count), String(localized: "Reading set “\(s.label)” …"))
             let r = Sh.simctl(s.path, ["list", "devices", "-j"])
             guard r.code == 0, let list = try? JSONDecoder().decode(SimList.self, from: Data(r.out.utf8)) else { continue }
             for (rt, devs) in list.devices {
@@ -445,7 +445,7 @@ final class Store {
         let start = epoch
         let full = windowVisible || forceFull || !loadedOnce
         forceFull = false
-        if !busy && !loadedOnce { report(0, "Starte …") }
+        if !busy && !loadedOnce { report(0, String(localized: "Starting …")) }
         let rep: @Sendable (Double, String) -> Void = { v, t in
             DispatchQueue.main.async {     // FIFO, anders als Task { @MainActor }
                 MainActor.assumeIsolated {
@@ -539,7 +539,16 @@ final class Store {
 
     func act(_ action: String, _ d: Device) {
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
+        let label: String
+        switch action {
+        case "boot": label = String(localized: "Boot \(d.name)")
+        case "shutdown": label = String(localized: "Shut down \(d.name)")
+        case "delete": label = String(localized: "Delete \(d.name)")
+        case "erase": label = String(localized: "Reset \(d.name)")
+        case "open": label = String(localized: "Open window of \(d.name)")
+        default: label = "\(action) \(d.name)"
+        }
+        perform(label, on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
             if action == "open" {
                 return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid], timeout: Sh.actionTimeout)
             }
@@ -549,14 +558,21 @@ final class Store {
 
     func bulk(_ action: String, _ devs: [Device]) {
         let hide: Set<String> = action == "delete" ? Set(devs.map(\.udid)) : []
-        let label = ["shutdown": "stoppen", "boot": "starten", "delete": "löschen"][action] ?? action
+        let n = devs.count
+        let label: String
+        switch action {
+        case "shutdown": label = String(localized: "Stop devices (\(n))")
+        case "boot": label = String(localized: "Start devices (\(n))")
+        case "delete": label = String(localized: "Delete devices (\(n))")
+        default: label = "\(action) (\(n))"
+        }
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        batch("\(devs.count) Geräte \(label)", action, on: devs, okCodes: [0, 149, 164], state: state, hide: hide)
+        batch(label, action, on: devs, okCodes: [0, 149, 164], state: state, hide: hide)
     }
 
     func stopAll() {
         let running = visible.filter { $0.isRunning }
-        batch("\(running.count) Geräte stoppen", "shutdown", on: running, okCodes: [0, 149], state: "Shutting Down")
+        batch(String(localized: "Stop devices (\(running.count))"), "shutdown", on: running, okCodes: [0, 149], state: "Shutting Down")
     }
 
     // Gemeinsam für Zählung und Löschen: nur gestoppte Geräte aus XCTestDevices, keine anderen --set-Verzeichnisse.
@@ -564,7 +580,7 @@ final class Store {
 
     func deleteIdle() {
         let victims = visible.filter(Self.isIdleClone)
-        batch("\(victims.count) Klone löschen", "delete", on: victims, okCodes: [0], hide: Set(victims.map(\.udid)))
+        batch(String(localized: "Delete clones (\(victims.count))"), "delete", on: victims, okCodes: [0], hide: Set(victims.map(\.udid)))
     }
 
     // Sammelaktion mit höchstens 4 gleichzeitigen simctl-Aufrufen.
@@ -594,12 +610,12 @@ final class Store {
     private nonisolated static func describe(_ failures: [(name: String, err: String)]) -> String {
         guard let first = failures.first else { return "" }
         var names = failures.prefix(3).map { $0.name.count > 30 ? $0.name.prefix(29) + "…" : $0.name }.joined(separator: ", ")
-        if failures.count > 3 { names += " … und \(failures.count - 3) weitere" }
+        if failures.count > 3 { names += " … " + String(localized: "and \(failures.count - 3) more") }
         // simctl beginnt oft mit einer Zeile, die auf ":" endet; die eigentliche Meldung folgt dann.
         let lines = first.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         var reason = lines.first ?? ""
         if reason.hasSuffix(":"), lines.count > 1 { reason += " " + lines[1] }
-        return "\(names) fehlgeschlagen" + (reason.isEmpty ? "" : " – \(reason)")
+        return String(localized: "\(names) failed") + (reason.isEmpty ? "" : " – \(reason)")
     }
 
     // Noch nicht abgeschlossene Geräte einer Aktion.
@@ -664,7 +680,7 @@ final class Store {
         message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
         for id in job.open { complete(id, ok: ok, state: state, delete: hide.contains(id)) }
         job.open = []
-        report(busy ? 0.5 : 1, "Fertig")
+        report(busy ? 0.5 : 1, String(localized: "Done"))
         refresh()
     }
 }

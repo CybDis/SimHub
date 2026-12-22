@@ -10,12 +10,19 @@ VERSION="1.0"
 
 swift build -c release
 APP=SimHub.app
-rm -rf $APP && mkdir -p $APP/Contents/MacOS
+rm -rf $APP && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp .build/release/SimHub $APP/Contents/MacOS/SimHub
+# Localizations: Sources/SimHub/Resources/<lang>.lproj -> Contents/Resources (English = source keys)
+for d in Sources/SimHub/Resources/*.lproj; do
+  plutil -lint "$d"/*.strings >/dev/null
+  cp -R "$d" $APP/Contents/Resources/
+done
 cat > $APP/Contents/Info.plist <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>de</string></array>
 <key>CFBundleName</key><string>SimHub</string>
 <key>CFBundleDisplayName</key><string>SimHub</string>
 <key>CFBundleIdentifier</key><string>local.simhub</string>

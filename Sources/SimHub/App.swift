@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    // Ohne Window-Scene gibt es kein verlässliches Standardmenü: ⌘W/⌘Q und Bearbeiten (Suchfeld) selbst anlegen.
+    // Without a Window scene there is no reliable standard menu: create ⌘W/⌘Q and Edit (search field) ourselves.
     private func installMainMenu() {
         func item(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -80,22 +80,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let main = NSMenu()
         main.addItem(submenu("SimHub", [
-            item("SimHub ausblenden", #selector(NSApplication.hide(_:)), "h"),
+            item(String(localized: "Hide SimHub"), #selector(NSApplication.hide(_:)), "h"),
             .separator(),
-            item("SimHub beenden", #selector(NSApplication.terminate(_:)), "q"),
+            item(String(localized: "Quit SimHub"), #selector(NSApplication.terminate(_:)), "q"),
         ]))
-        main.addItem(submenu("Bearbeiten", [
-            item("Widerrufen", Selector(("undo:")), "z"),
-            item("Wiederholen", Selector(("redo:")), "z", [.command, .shift]),
+        main.addItem(submenu(String(localized: "Edit"), [
+            item(String(localized: "Undo"), Selector(("undo:")), "z"),
+            item(String(localized: "Redo"), Selector(("redo:")), "z", [.command, .shift]),
             .separator(),
-            item("Ausschneiden", #selector(NSText.cut(_:)), "x"),
-            item("Kopieren", #selector(NSText.copy(_:)), "c"),
-            item("Einsetzen", #selector(NSText.paste(_:)), "v"),
-            item("Alles auswählen", #selector(NSText.selectAll(_:)), "a"),
+            item(String(localized: "Cut"), #selector(NSText.cut(_:)), "x"),
+            item(String(localized: "Copy"), #selector(NSText.copy(_:)), "c"),
+            item(String(localized: "Paste"), #selector(NSText.paste(_:)), "v"),
+            item(String(localized: "Select All"), #selector(NSText.selectAll(_:)), "a"),
         ]))
-        main.addItem(submenu("Fenster", [
-            item("Schließen", #selector(NSWindow.performClose(_:)), "w"),
-            item("Im Dock ablegen", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        main.addItem(submenu(String(localized: "Window"), [
+            item(String(localized: "Close"), #selector(NSWindow.performClose(_:)), "w"),
+            item(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
         ]))
         NSApp.mainMenu = main
     }
@@ -124,7 +124,7 @@ struct MenuLabel: View {
         HStack(spacing: 4) {
             Image(systemName: s.running + s.booting > 0 ? "iphone.radiowaves.left.and.right" : "iphone")
             if s.running + s.booting > 0 {
-                Text("\(s.booting > 0 ? "\(s.running)+\(s.booting)" : "\(s.running)") · \(s.cpu > 80 ? "⚠︎ " : "")\(s.cpu) %").monospacedDigit()
+                Text(verbatim: "\(s.booting > 0 ? "\(s.running)+\(s.booting)" : "\(s.running)") · \(s.cpu > 80 ? "⚠︎ " : "")\(s.cpu) %").monospacedDigit()
             } else {
                 Text("–")
             }
@@ -143,13 +143,13 @@ func presentAlert(_ a: NSAlert) -> NSApplication.ModalResponse {
 struct MenuContent: View {
     let delegate: AppDelegate
     @Environment(Store.self) private var store
-    @State private var refresh = 0     // erzwingt neues Lesen des Login-Item-Status
+    @State private var refresh = 0     // forces re-reading the login item status
 
     private func confirmStopAll(_ n: Int) {
         let a = NSAlert()
-        a.messageText = "Alle \(n) laufenden Simulatoren stoppen?"
-        a.informativeText = "Laufende UI-Tests (xcodebuild) können dadurch abbrechen."
-        a.addButton(withTitle: "Alle stoppen"); a.addButton(withTitle: "Abbrechen")
+        a.messageText = String(localized: "Stop all running simulators (\(n))?")
+        a.informativeText = String(localized: "Running UI tests (xcodebuild) may abort.")
+        a.addButton(withTitle: String(localized: "Stop All")); a.addButton(withTitle: String(localized: "Cancel"))
         a.buttons[0].hasDestructiveAction = true
         if presentAlert(a) == .alertFirstButtonReturn { store.stopAll() }
     }
@@ -159,7 +159,7 @@ struct MenuContent: View {
             do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
             catch {
                 let a = NSAlert()
-                a.messageText = "Start bei Anmeldung nicht änderbar"
+                a.messageText = String(localized: "Could not change Launch at Login")
                 a.informativeText = error.localizedDescription
                 _ = presentAlert(a)
             }
@@ -170,19 +170,19 @@ struct MenuContent: View {
     var body: some View {
         let live = store.visible.filter { $0.state == "Booted" || $0.state == "Booting" }
         let active = store.visible.filter { $0.isRunning }.count
-        Text("\(store.summary.running) Simulatoren aktiv · CPU \(store.summary.cpu) %")
+        Text(verbatim: String(localized: "Simulators active: \(store.summary.running)") + " · CPU \(store.summary.cpu) %")
         Divider()
         ForEach(live) { d in
-            Text("\(d.state == "Booted" ? "●" : "◐") \(d.name)  \(d.runtime)  \(Int((d.cpu / Double(Store.cores)).rounded())) %")
+            Text(verbatim: "\(d.state == "Booted" ? "●" : "◐") \(d.name)  \(d.runtime)  \(Int((d.cpu / Double(Store.cores)).rounded())) %")
         }
         if !live.isEmpty { Divider() }
-        Button("SimHub öffnen") {
+        Button("Open SimHub") {
             delegate.showMain()
         }.keyboardShortcut("o")
-        Button("Alle stoppen …") { confirmStopAll(active) }.disabled(active == 0)
+        Button("Stop All…") { confirmStopAll(active) }.disabled(active == 0)
         Divider()
-        Toggle("Bei Anmeldung starten", isOn: loginItem)
-        Button("SimHub beenden") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Toggle("Launch at Login", isOn: loginItem)
+        Button("Quit SimHub") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 
@@ -218,14 +218,14 @@ struct ContentView: View {
     @AppStorage("sortKey") private var sortKey: SortKey?
     @AppStorage("sortAscending") private var ascending = true
 
-    func head(_ title: String, _ key: SortKey, _ w: CGFloat, _ al: Alignment = .leading, min: Bool = false) -> some View {
+    func head(_ title: LocalizedStringResource, _ key: SortKey, _ w: CGFloat, _ al: Alignment = .leading, min: Bool = false) -> some View {
         Button {
             // ▲ → ▼ → keine Sortierung
             if sortKey != key { sortKey = key; ascending = true }
             else if ascending { ascending = false }
             else { sortKey = nil; ascending = true }
         } label: {
-            Text(title + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
+            Text(verbatim: String(localized: title) + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
                 .frame(minWidth: w, maxWidth: min ? .infinity : w, alignment: al)
                 .contentShape(Rectangle())   // ganze Spaltenbreite klickbar
         }.buttonStyle(.plain)
@@ -233,11 +233,11 @@ struct ContentView: View {
 
     @ViewBuilder private func emptyState(running: Int, total: Int) -> some View {
         if total == 0 {
-            ContentUnavailableView("Keine Simulatoren gefunden", systemImage: "iphone.slash")
+            ContentUnavailableView("No Simulators Found", systemImage: "iphone.slash")
         } else if store.onlyRunning && running == 0 {
-            ContentUnavailableView("Keine laufenden Simulatoren", systemImage: "stop.circle")
+            ContentUnavailableView("No Running Simulators", systemImage: "stop.circle")
         } else {
-            ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass")
+            ContentUnavailableView("No Results", systemImage: "magnifyingglass")
         }
     }
 
@@ -293,7 +293,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190).focused($focus, equals: .search)
+                    TextField("Search (contains …)", text: $query).textFieldStyle(.plain).frame(width: 190).focused($focus, equals: .search)
                         .onExitCommand { query = ""; focus = .list }
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary)
@@ -301,19 +301,19 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.6)))
-                Toggle("Nur laufende", isOn: $store.onlyRunning)
-                Toggle("Vorschau", isOn: $store.showPreview)
+                Toggle("Only Running", isOn: $store.onlyRunning)
+                Toggle("Preview", isOn: $store.showPreview)
             }.padding(10)
             if !selected.isEmpty {
                 HStack(spacing: 10) {
-                    Text("\(selected.count) ausgewählt").fontWeight(.semibold)
+                    Text("\(selected.count) selected").fontWeight(.semibold)
                     Button("■ Stop") { store.bulk("shutdown", selected.filter { $0.state == "Booted" }) }
                         .disabled(!selected.contains { $0.state == "Booted" })
                     Button("▶ Start") { store.bulk("boot", selected.filter { $0.state == "Shutdown" }) }
                         .disabled(!selected.contains { $0.state == "Shutdown" })
-                    Button("Löschen", role: .destructive) { confirmBulkDelete = true }
+                    Button("Delete", role: .destructive) { confirmBulkDelete = true }
                         .disabled(!selected.contains { $0.state == "Shutdown" })
-                    Button("Auswahl aufheben") { selection = [] }
+                    Button("Clear Selection") { selection = [] }
                     Spacer()
                 }.padding(.horizontal, 12).padding(.vertical, 5).background(.quaternary)
             }
@@ -321,13 +321,13 @@ struct ContentView: View {
             ProgressBar()
             HStack(spacing: Col.spacing) {
                 head("Status", .status, Col.status)
-                head("Gerät", .name, Col.nameMin, min: true)
+                head("Device", .name, Col.nameMin, min: true)
                 head("Runtime", .runtime, Col.runtime)
                 head("Set", .set, Col.set)
-                head("Erstellt", .created, Col.date)
-                head("Zuletzt benutzt", .lastUsed, Col.date)
-                head("CPU/Kern", .cpu, Col.cpu, .trailing)
-                head("CPU gesamt", .cpuTotal, Col.cpuTotal, .trailing)
+                head("Created", .created, Col.date)
+                head("Last Used", .lastUsed, Col.date)
+                head("CPU/Core", .cpu, Col.cpu, .trailing)
+                head("CPU Total", .cpuTotal, Col.cpuTotal, .trailing)
                 head("RAM", .mem, Col.mem, .trailing)
                 Color.clear.frame(width: Col.preview, height: 1)
                 Color.clear.frame(width: Col.actions, height: 1)
@@ -366,8 +366,8 @@ struct ContentView: View {
         .environment(\.defaultMinListRowHeight, 22)
         .background(NoInitialFocus())
         .background {
-            // Unsichtbarer Knopf, nur für ⌘F
-            Button("Suchen") { focus = .search }
+            // Invisible button, only for ⌘F
+            Button("Search") { focus = .search }
                 .keyboardShortcut("f").opacity(0).accessibilityHidden(true)
         }
         .onChange(of: store.devices) { _, devices in
@@ -376,41 +376,45 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItemGroup {
-                Button { store.refreshManually() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r").help("Aktualisieren (⌘R)")
-                Button(role: .destructive) { confirmStopAll = true } label: { Label("Alle stoppen", systemImage: "stop.fill") }
+                Button { store.refreshManually() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r").help("Refresh (⌘R)")
+                Button(role: .destructive) { confirmStopAll = true } label: { Label("Stop All", systemImage: "stop.fill") }
                     .disabled(running == 0)
-                Button(role: .destructive) { confirmPurge = true } label: { Label("Test-Klone löschen", systemImage: "trash") }
+                Button(role: .destructive) { confirmPurge = true } label: { Label("Delete Test Clones", systemImage: "trash") }
                     .disabled(idleClones == 0)
             }
         }
-        .confirmationDialog("\(selected.filter { $0.state == "Shutdown" }.count) ausgewählte Geräte löschen?", isPresented: $confirmBulkDelete) {
-            Button("Löschen", role: .destructive) {
+        .confirmationDialog("Delete selected devices (\(selected.filter { $0.state == "Shutdown" }.count))?", isPresented: $confirmBulkDelete) {
+            Button("Delete", role: .destructive) {
                 store.bulk("delete", selected.filter { $0.state == "Shutdown" }); selection = []
             }
         } message: {
-            Text(selected.contains { $0.setPath == nil && $0.state == "Shutdown" }
-                 ? "Achtung: Die Auswahl enthält Standard-Simulatoren. Apps und Daten gehen verloren."
-                 : "Nur gestoppte Geräte werden gelöscht.")
+            if selected.contains(where: { $0.setPath == nil && $0.state == "Shutdown" }) {
+                Text("Warning: The selection contains default simulators. Apps and data will be lost.")
+            } else {
+                Text("Only stopped devices are deleted.")
+            }
         }
-        .confirmationDialog("Alle \(running) laufenden Simulatoren stoppen?", isPresented: $confirmStopAll) {
-            Button("Alle stoppen", role: .destructive) { store.stopAll() }
-        } message: { Text("Laufende UI-Tests (xcodebuild) können dadurch abbrechen.") }
-        .confirmationDialog("\(idleClones) gestoppte Test-Klone aus XCTestDevices löschen?", isPresented: $confirmPurge) {
-            Button("Löschen", role: .destructive) { store.deleteIdle() }
-        } message: { Text("Löscht nur gestoppte Test-Klone aus XCTestDevices. Xcode legt sie bei Bedarf neu an.") }
-        .confirmationDialog("\(confirmDelete?.name ?? "") löschen?", isPresented: presence($confirmDelete), presenting: confirmDelete) { d in
-            Button("Löschen", role: .destructive) { store.act("delete", d) }
-            Button("Abbrechen", role: .cancel) {}
+        .confirmationDialog("Stop all running simulators (\(running))?", isPresented: $confirmStopAll) {
+            Button("Stop All", role: .destructive) { store.stopAll() }
+        } message: { Text("Running UI tests (xcodebuild) may abort.") }
+        .confirmationDialog("Delete stopped test clones from XCTestDevices (\(idleClones))?", isPresented: $confirmPurge) {
+            Button("Delete", role: .destructive) { store.deleteIdle() }
+        } message: { Text("Only deletes stopped test clones from XCTestDevices. Xcode recreates them as needed.") }
+        .confirmationDialog("Delete \(confirmDelete?.name ?? "")?", isPresented: presence($confirmDelete), presenting: confirmDelete) { d in
+            Button("Delete", role: .destructive) { store.act("delete", d) }
+            Button("Cancel", role: .cancel) {}
         } message: { d in
-            Text(d.setPath == nil
-                 ? "Achtung: Standard-Simulator. Das Gerät samt allen Apps und Daten wird endgültig entfernt."
-                 : "Test-Klon aus \(d.setLabel). Xcode legt bei Bedarf neue an.")
+            if d.setPath == nil {
+                Text("Warning: Default simulator. The device and all its apps and data will be permanently removed.")
+            } else {
+                Text("Test clone from \(d.setLabel). Xcode creates new ones as needed.")
+            }
         }
-        .confirmationDialog("\(confirmErase?.name ?? "") zurücksetzen?", isPresented: presence($confirmErase), presenting: confirmErase) { d in
-            Button("Zurücksetzen", role: .destructive) { store.act("erase", d) }
-            Button("Abbrechen", role: .cancel) {}
-        } message: { _ in Text("Löscht alle Daten und Apps auf diesem Simulator.") }
+        .confirmationDialog("Reset \(confirmErase?.name ?? "")?", isPresented: presence($confirmErase), presenting: confirmErase) { d in
+            Button("Reset", role: .destructive) { store.act("erase", d) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Deletes all data and apps on this simulator.") }
     }
 }
 
@@ -435,7 +439,10 @@ struct HeaderStatus: View {
     let hits: Int?
 
     var body: some View {
-        Text("\(running) aktiv / \(total) gesamt" + (hits.map { " · \($0) Treffer" } ?? "")).font(.headline)
+        Group {
+            if let hits { Text("\(running) active / \(total) total · \(hits) hits") }
+            else { Text("\(running) active / \(total) total") }
+        }.font(.headline)
         Text("Load \(store.load)").foregroundStyle(.secondary)
     }
 }
@@ -446,7 +453,7 @@ struct ProgressBar: View {
     var body: some View {
         HStack(spacing: 10) {
             ProgressView(value: store.progress ?? 1).frame(maxWidth: 260)
-            Text(store.progress == nil ? " " : "\(Int((store.progress ?? 0) * 100)) % · \(store.progressText)")
+            Text(verbatim: store.progress == nil ? " " : "\(Int((store.progress ?? 0) * 100)) % · \(store.progressText)")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
         }
@@ -461,7 +468,7 @@ struct LoadingView: View {
     var body: some View {
         VStack(spacing: 10) {
             ProgressView(value: store.progress ?? 0).frame(width: 300)
-            Text("Lade Simulatoren … \(store.progressText)").foregroundStyle(.secondary)
+            Text(verbatim: String(localized: "Loading simulators …") + " " + store.progressText).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -475,7 +482,7 @@ struct Footer: View {
             Spacer()
             if store.refreshing {
                 ProgressView().controlSize(.small)
-                Text("Aktualisiere …").foregroundStyle(.secondary)
+                Text("Refreshing …").foregroundStyle(.secondary)
             }
             UpdateAge(updated: store.updated)
         }.padding(8).font(.caption)
@@ -487,15 +494,15 @@ struct UpdateAge: View {
     let updated: Date
 
     private static let time: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = "HH:mm:ss"
+        let f = DateFormatter(); f.locale = Locale.current; f.timeStyle = .medium; f.dateStyle = .none
         return f
     }()
 
     var body: some View {
         TimelineView(.periodic(from: updated, by: 1)) { context in
             let s = max(0, Int(context.date.timeIntervalSince(updated).rounded()))
-            if s > 10 {     // nur melden, wenn der Scan hängt
-                Text("⚠ Stand " + (s < 60 ? "\(s)s" : "\(s / 60)min \(s % 60)s") + " alt")
+            if s > 10 {     // only report if the scan is stuck
+                Text(verbatim: String(localized: "⚠ Data is \(s < 60 ? "\(s)s" : "\(s / 60)min \(s % 60)s") old"))
                     .monospacedDigit().foregroundStyle(.secondary)
                     .help(Self.time.string(from: updated))
             }
@@ -533,12 +540,12 @@ struct DeviceRow: View, Equatable {
             .accessibilityLabel(help)
     }
 
-    private static func formatter(_ format: String) -> DateFormatter {
-        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = format
+    private static func formatter(_ template: String) -> DateFormatter {
+        let f = DateFormatter(); f.locale = Locale.current; f.setLocalizedDateFormatFromTemplate(template)
         return f
     }
-    private static let sameYear = formatter("dd.MM. HH:mm")
-    private static let otherYear = formatter("dd.MM.yy HH:mm")
+    private static let sameYear = formatter("ddMMHHmm")
+    private static let otherYear = formatter("ddMMyyHHmm")
 
     private func fmt(_ d: Date?) -> String {
         guard let d else { return "–" }
@@ -547,7 +554,8 @@ struct DeviceRow: View, Equatable {
 
     private func setBadge(_ d: Device) -> some View {
         let std = d.setPath == nil
-        return Text(std ? "★ Standard" : "⧉ " + d.setLabel)
+        let label = std ? Text("★ Default") : Text(verbatim: "⧉ " + d.setLabel)
+        return label
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(std ? Color.primary.opacity(0.12) : Color.clear, in: Capsule())
@@ -572,36 +580,36 @@ struct DeviceRow: View, Equatable {
             Text(fmt(d.created)).lineLimit(1).minimumScaleFactor(0.8).frame(width: Col.date, alignment: .leading).monospacedDigit()
             Text(fmt(d.lastUsed)).lineLimit(1).minimumScaleFactor(0.8).frame(width: Col.date, alignment: .leading).monospacedDigit()
             Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: Col.cpu, alignment: .trailing).monospacedDigit()
-                .help("Prozent eines Kerns (100 % = 1 Kern voll ausgelastet)")
+                .help("Percent of one core (100 percent = one core fully used)")
             Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Store.cores)) : "–").frame(width: Col.cpuTotal, alignment: .trailing).monospacedDigit()
-                .help("Prozent der gesamten CPU (alle \(Store.cores) Kerne = 100 %)")
+                .help("Percent of total CPU (all \(Store.cores) cores = 100 percent)")
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: Col.mem, alignment: .trailing).monospacedDigit()
             Group {
                 switch preview {
                 case .image(let img):
                     Image(nsImage: img).resizable().scaledToFit().frame(height: 24)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary))
-                        .help("Vorschau")
-                case .loading: placeholder("Vorschau wird geladen")
-                case .stale: placeholder("Vorschau veraltet")
+                        .help("Preview")
+                case .loading: placeholder(String(localized: "Preview loading"))
+                case .stale: placeholder(String(localized: "Preview outdated"))
                 case .off: Color.clear
                 }
             }.frame(width: Col.preview, height: 24)
             HStack(spacing: 5) {
                 if d.state == "Booted" {
                     Button("■ Stop") { act("shutdown") }
-                    if d.setPath == nil { Button("Fenster") { act("open") } }
+                    if d.setPath == nil { Button("Window") { act("open") } }
                 } else if d.state == "Shutdown" {
                     Button("▶ Start") { act("boot") }
                     Button("Reset") { reset() }
-                    Button("Löschen", role: .destructive) { delete() }
+                    Button("Delete", role: .destructive) { delete() }
                 }
             }.controlSize(.small).fixedSize().frame(width: Col.actions, alignment: .trailing).disabled(busy)
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
         .contextMenu {
-            Button("UDID kopieren") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.udid, forType: .string) }
+            Button("Copy UDID") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.udid, forType: .string) }
         }
     }
 }

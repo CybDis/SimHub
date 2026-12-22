@@ -3,5 +3,5 @@ import PackageDescription
 let package = Package(
     name: "SimHub",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "SimHub", path: "Sources/SimHub")]
+    targets: [.executableTarget(name: "SimHub", path: "Sources/SimHub", exclude: ["Resources"])]
 )
