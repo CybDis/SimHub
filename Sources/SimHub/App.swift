@@ -96,6 +96,10 @@ struct ContentView: View {
             HStack {
                 Text(store.message).lineLimit(1).foregroundStyle(.secondary)
                 Spacer()
+                if store.refreshing && store.progress == nil || (store.refreshing && store.loadedOnce) {
+                    ProgressView().controlSize(.small)
+                    Text("Aktualisiere …").foregroundStyle(.secondary)
+                }
                 Text("Stand \(store.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
             }.padding(8).font(.caption)
         }

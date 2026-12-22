@@ -158,6 +158,7 @@ final class Store: ObservableObject {
     @Published var progress: Double? = nil      // nil = nichts aktiv
     @Published var progressText = ""
     @Published var loadedOnce = false
+    @Published var refreshing = false
     private var timer: Timer?
 
     func start() {
@@ -175,11 +176,12 @@ final class Store: ObservableObject {
     func refresh() {
         guard !scanning else { return }
         scanning = true
-        if !busy { report(0, "Starte …") }
+        refreshing = true
+        if !busy && !loadedOnce { report(0, "Starte …") }
         let preview = showPreview
         Task.detached { [weak self] in
             let rep: @Sendable (Double, String) -> Void = { v, t in
-                DispatchQueue.main.async { guard let self, !self.busy else { return }; self.report(v, t) }
+                DispatchQueue.main.async { guard let self, !self.busy, !self.loadedOnce else { return }; self.report(v, t) }
             }
             let devs = Scanner.scan(extraSets: [], progress: rep)
             var imgs: [String: NSImage] = [:]
@@ -195,7 +197,7 @@ final class Store: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.devices = devs; self.shots = imgs; self.load = ls
-                self.updated = Date(); self.scanning = false; self.loadedOnce = true
+                self.updated = Date(); self.scanning = false; self.loadedOnce = true; self.refreshing = false
                 if !self.busy { self.report(nil) }
             }
         }
