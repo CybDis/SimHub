@@ -6,7 +6,7 @@ struct Device: Identifiable, Hashable {
     var id: String { udid }
     let udid: String
     let name: String
-    let state: String
+    var state: String
     let runtime: String
     let setLabel: String
     let setPath: String?      // nil = Standard-Set
@@ -28,25 +28,40 @@ struct Device: Identifiable, Hashable {
 }
 
 enum Sh {
-    static func run(_ args: [String]) -> (code: Int32, out: String, err: String) {
+    private final class Box: @unchecked Sendable { var data = Data() }
+
+    static func run(_ args: [String], timeout: TimeInterval = 60) -> (code: Int32, out: String, err: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = args
         let o = Pipe(), e = Pipe()
         p.standardOutput = o; p.standardError = e
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         do { try p.run() } catch { return (127, "", error.localizedDescription) }
-        var errData = Data()
-        let g = DispatchGroup(); g.enter()
-        DispatchQueue.global().async { errData = e.fileHandleForReading.readDataToEndOfFile(); g.leave() }
-        let outData = o.fileHandleForReading.readDataToEndOfFile()
-        g.wait(); p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
+        let outBox = Box(), errBox = Box()
+        let outDone = DispatchGroup(), errDone = DispatchGroup()
+        DispatchQueue.global().async(group: outDone) { outBox.data = o.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global().async(group: errDone) { errBox.data = e.fileHandleForReading.readDataToEndOfFile() }
+        var timedOut = false
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            timedOut = true
+            p.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut { kill(p.processIdentifier, SIGKILL); _ = exited.wait(timeout: .now() + 2) }
+        }
+        // Kindprozesse können die Pipes offen halten: nicht unbegrenzt warten.
+        let deadline = DispatchTime.now() + 2
+        let outOK = outDone.wait(timeout: deadline) == .success
+        let errOK = errDone.wait(timeout: deadline) == .success
+        if timedOut { return (124, "", "Zeitüberschreitung nach \(Int(timeout)) s") }
+        guard outOK, errOK else { return (124, "", "Ausgabe unvollständig") }
+        return (p.terminationStatus, String(decoding: outBox.data, as: UTF8.self), String(decoding: errBox.data, as: UTF8.self))
     }
 
-    static func simctl(_ set: String?, _ args: [String]) -> (code: Int32, out: String, err: String) {
+    static func simctl(_ set: String?, _ args: [String], timeout: TimeInterval = 60) -> (code: Int32, out: String, err: String) {
         var a = ["xcrun", "simctl"]
         if let s = set { a += ["--set", s] }
-        return run(a + args)
+        return run(a + args, timeout: timeout)
     }
 }
 
@@ -56,6 +71,8 @@ private struct SimList: Decodable {
 }
 
 enum Scanner {
+    // scan() samt seiner statischen Caches läuft ausschließlich auf dieser seriellen Queue.
+    static let queue = DispatchQueue(label: "local.simhub.scan", qos: .userInitiated)
     static let uuid = "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
     static let udidRE = try! NSRegularExpression(pattern: uuid)
     static let setRE = try! NSRegularExpression(pattern: "(/[^ ]*?)/\(uuid)/data")
@@ -113,7 +130,7 @@ enum Scanner {
         return (t, ru.ri_phys_footprint)
     }
 
-    static func scan(extraSets: [String], progress: (Double, String) -> Void = { _, _ in }) -> [Device] {
+    static func scan(extraSets: [String], progress: @Sendable (Double, String) -> Void = { _, _ in }) -> [Device] {
         progress(0.02, "Lese Prozesse …")
         let procs = processes()
         progress(0.1, "Prozesse gelesen")
@@ -153,7 +170,7 @@ enum Scanner {
         prevCPU = newPrev; prevWall = wall
         var out: [Device] = []
         for (i, s) in sets.enumerated() {
-            progress(0.1 + 0.6 * Double(i) / Double(sets.count), "Lese Set „\(s.label)“ …")
+            progress(0.1 + 0.9 * Double(i) / Double(sets.count), "Lese Set „\(s.label)“ …")
             let r = Sh.simctl(s.path, ["list", "devices", "-j"])
             guard r.code == 0, let list = try? JSONDecoder().decode(SimList.self, from: Data(r.out.utf8)) else { continue }
             for (rt, devs) in list.devices {
@@ -180,21 +197,27 @@ enum Scanner {
         }
     }
 
+    private static var createdCache: [String: Date] = [:]
+    private static var usedCache: [String: (modified: Date, used: Date?)] = [:]
+
     static func dates(set: String?, udid: String) -> (created: Date?, lastUsed: Date?) {
         let dir = (set ?? home + "/Library/Developer/CoreSimulator/Devices") + "/" + udid
-        let created = (try? FileManager.default.attributesOfItem(atPath: dir))?[.creationDate] as? Date
-        var used: Date?
-        if let data = FileManager.default.contents(atPath: dir + "/device.plist"),
-           let pl = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-            used = pl["lastUsedAt"] as? Date
-        }
+        let created = createdCache[udid] ?? (try? FileManager.default.attributesOfItem(atPath: dir))?[.creationDate] as? Date
+        createdCache[udid] = created
+        let plist = dir + "/device.plist"
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: plist))?[.modificationDate] as? Date else { return (created, nil) }
+        if let c = usedCache[udid], c.modified == modified { return (created, c.used) }
+        guard let data = FileManager.default.contents(atPath: plist),
+              let pl = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return (created, nil) }
+        let used = pl["lastUsedAt"] as? Date
+        usedCache[udid] = (modified, used)
         return (created, used)
     }
 
     static func screenshot(_ d: Device) -> CGImage? {
         let f = NSTemporaryDirectory() + "simhub-\(d.udid).png"
         defer { try? FileManager.default.removeItem(atPath: f) }
-        guard Sh.simctl(d.setPath, ["io", d.udid, "screenshot", "--type=png", f]).code == 0,
+        guard Sh.simctl(d.setPath, ["io", d.udid, "screenshot", "--type=png", f], timeout: 10).code == 0,
               let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: f) as CFURL, nil) else { return nil }
         // Sofort dekodieren: die Datei wird gleich gelöscht und der Main-Thread soll nichts nachladen.
         return CGImageSourceCreateThumbnailAtIndex(src, 0, [
@@ -232,45 +255,96 @@ final class Store: ObservableObject {
     @Published var progress: Double? = nil      // nil = nichts aktiv
     @Published var progressText = ""
     @Published var loadedOnce = false
-    @Published var refreshing = false
+    @Published var refreshing = false           // nur manuell ausgelöste Aktualisierung
+    @Published private var stateOverrides: [String: String] = [:]
+    @Published private var busyCounts: [String: Int] = [:]
+    func isBusy(_ udid: String) -> Bool { busyCounts[udid] != nil }
     @Published var hidden: Set<String> = []   // gerade gelöschte Geräte: sofort ausblenden
     private var pending = 0
-    var visible: [Device] { devices.filter { !hidden.contains($0.udid) } }
-    private var timer: Timer?
+    var visible: [Device] {
+        devices.compactMap { d in
+            if hidden.contains(d.udid) { return nil }
+            guard let state = stateOverrides[d.udid] else { return d }
+            var copy = d; copy.state = state
+            return copy
+        }
+    }
+    private var loop: Task<Void, Never>?
+    private var sleeper: Task<Void, Never>?
+    private var needsRescan = false
+    private var generation = 0      // steigt nach jeder Aktion; ältere Scans werden verworfen
+    private var appActive = true
 
     func start() {
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        guard loop == nil else { return }
+        observeActivity()
+        loop = Task {
+            while !Task.isCancelled {
+                needsRescan = false
+                await scanOnce()
+                if needsRescan { continue }
+                await pause()
+            }
         }
+    }
+
+    private func observeActivity() {
+        for (name, active) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.appActive = active
+                    if active { self?.sleeper?.cancel() }
+                }
+            }
+        }
+    }
+
+    private func pause() async {
+        let seconds = appActive ? 3 : 15
+        let s = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+        sleeper = s
+        await s.value
+        sleeper = nil
     }
 
     private func report(_ v: Double?, _ t: String = "") {
         progress = v; if !t.isEmpty { progressText = t }
     }
 
-    private var scanning = false
-    func refresh() {
-        guard !scanning else { return }
-        scanning = true
+    func refreshManually() {
         refreshing = true
+        refresh()
+    }
+
+    func refresh() {
+        needsRescan = true
+        sleeper?.cancel()
+    }
+
+    private func scanOnce() async {
+        let manual = refreshing
+        let gen = generation
         if !busy && !loadedOnce { report(0, "Starte …") }
-        Task.detached { [weak self] in
-            let rep: @Sendable (Double, String) -> Void = { v, t in
-                DispatchQueue.main.async { guard let self, !self.busy, !self.loadedOnce else { return }; self.report(v, t) }
-            }
-            let devs = Scanner.scan(extraSets: [], progress: rep)
-            var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
-            let ls = String(format: "%.1f / %.1f / %.1f", l[0], l[1], l[2])
-            await MainActor.run {
-                guard let self else { return }
-                self.devices = devs; self.load = ls
-                self.updated = Date(); self.scanning = false; self.loadedOnce = true; self.refreshing = false
-                if !self.busy { self.report(nil) }
-                self.pruneShots()
-                self.fetchShots()
+        let rep: @Sendable (Double, String) -> Void = { [weak self] v, t in
+            Task { @MainActor in
+                guard let self, !self.busy, !self.loadedOnce else { return }
+                self.report(v, t)
             }
         }
+        let (devs, ls) = await withCheckedContinuation { (c: CheckedContinuation<([Device], String), Never>) in
+            Scanner.queue.async {
+                let devs = Scanner.scan(extraSets: [], progress: rep)
+                var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
+                c.resume(returning: (devs, String(format: "%.1f / %.1f / %.1f", l[0], l[1], l[2])))
+            }
+        }
+        guard gen == generation else { needsRescan = true; return }
+        if devices != devs { devices = devs }
+        load = ls; updated = Date(); loadedOnce = true
+        if manual { refreshing = false }
+        if !busy { report(nil) }
+        pruneShots()
+        fetchShots()
     }
 
     private func pruneShots() {
@@ -310,7 +384,8 @@ final class Store: ObservableObject {
     }
 
     func act(_ action: String, _ d: Device) {
-        perform("\(action) \(d.name)", hide: action == "delete" ? [d.udid] : []) { _ in
+        let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
+        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
             if action == "open" {
                 return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid])
             }
@@ -321,7 +396,8 @@ final class Store: ObservableObject {
     func bulk(_ action: String, _ devs: [Device]) {
         let hide: Set<String> = action == "delete" ? Set(devs.map(\.udid)) : []
         let label = ["shutdown": "stoppen", "boot": "starten", "delete": "löschen"][action] ?? action
-        perform("\(devs.count) Geräte \(label)", hide: hide) { rep in
+        let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
+        perform("\(devs.count) Geräte \(label)", on: devs, state: state, hide: hide) { rep in
             var fail = 0
             for (i, d) in devs.enumerated() {
                 rep(Double(i) / Double(max(devs.count, 1)), "\(d.name) (\(i + 1)/\(devs.count))")
@@ -334,7 +410,7 @@ final class Store: ObservableObject {
 
     func stopAll() {
         let running = visible.filter { $0.isRunning }
-        perform("\(running.count) Geräte stoppen") { rep in
+        perform("\(running.count) Geräte stoppen", on: running, state: "Shutting Down") { rep in
             var fail = 0
             for (i, d) in running.enumerated() {
                 rep(Double(i) / Double(max(running.count, 1)), "Stoppe \(d.name) (\(i + 1)/\(running.count))")
@@ -346,7 +422,7 @@ final class Store: ObservableObject {
 
     func deleteIdle(_ set: String) {
         let victims = visible.filter { $0.setLabel == set && !$0.isRunning && $0.setPath != nil }
-        perform("\(victims.count) Klone löschen", hide: Set(victims.map(\.udid))) { rep in
+        perform("\(victims.count) Klone löschen", on: victims, hide: Set(victims.map(\.udid))) { rep in
             var fail = 0
             for (i, d) in victims.enumerated() {
                 rep(Double(i) / Double(max(victims.count, 1)), "Lösche \(d.name) (\(i + 1)/\(victims.count))")
@@ -356,24 +432,45 @@ final class Store: ObservableObject {
         }
     }
 
-    private func perform(_ l: String, hide: Set<String> = [], _ work: @escaping @Sendable (@Sendable (Double, String) -> Void) -> (code: Int32, out: String, err: String)) {
+    private func perform(_ l: String, on targets: [Device], state: String? = nil, hide: Set<String> = [], _ work: @escaping @Sendable (@Sendable (Double, String) -> Void) -> (code: Int32, out: String, err: String)) {
+        let ids = targets.map(\.udid)
         pending += 1; busy = true; hidden.formUnion(hide)
+        for id in ids {
+            busyCounts[id, default: 0] += 1
+            if let state { stateOverrides[id] = state }
+        }
         message = "\(l) …"; report(0, l)
-        Task.detached { [weak self] in
-            let rep: @Sendable (Double, String) -> Void = { v, t in
-                DispatchQueue.main.async { self?.report(v, t) }
-            }
+        let rep: @Sendable (Double, String) -> Void = { [weak self] v, t in
+            Task { @MainActor in self?.report(v, t) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
             let r = work(rep)
-            await MainActor.run {
-                guard let self else { return }
-                self.pending -= 1; self.busy = self.pending > 0
-                let ok = r.code == 0 || r.code == 149 || r.code == 164
-                self.message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
-                if ok { self.devices.removeAll { hide.contains($0.udid) } }
-                self.hidden.subtract(hide)   // bei Fehler erscheinen die Zeilen wieder
-                self.report(self.busy ? 0.5 : 1, "Fertig")
-                self.refresh()
+            Task { @MainActor in
+                self.finish(l, ids: ids, state: state, hide: hide, result: r)
             }
         }
+    }
+
+    private func finish(_ l: String, ids: [String], state: String?, hide: Set<String>, result r: (code: Int32, out: String, err: String)) {
+        generation += 1
+        pending -= 1; busy = pending > 0
+        let ok = r.code == 0 || r.code == 149 || r.code == 164
+        message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
+        if ok {
+            devices.removeAll { hide.contains($0.udid) }
+            // Bis zum Folgescan nicht auf den alten Status zurückspringen.
+            if let state {
+                let done = state == "Shutting Down" ? "Shutdown" : state
+                for i in devices.indices where ids.contains(devices[i].udid) { devices[i].state = done }
+            }
+        }
+        hidden.subtract(hide)   // bei Fehler erscheinen die Zeilen wieder
+        for id in ids {
+            let n = (busyCounts[id] ?? 1) - 1
+            busyCounts[id] = n > 0 ? n : nil
+            if n <= 0 { stateOverrides[id] = nil }
+        }
+        report(busy ? 0.5 : 1, "Fertig")
+        refresh()
     }
 }

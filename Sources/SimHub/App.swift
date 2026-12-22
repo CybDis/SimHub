@@ -134,7 +134,7 @@ struct ContentView: View {
             HStack {
                 Text(store.message).lineLimit(1).foregroundStyle(.secondary)
                 Spacer()
-                if store.refreshing && store.progress == nil || (store.refreshing && store.loadedOnce) {
+                if store.refreshing {
                     ProgressView().controlSize(.small)
                     Text("Aktualisiere …").foregroundStyle(.secondary)
                 }
@@ -144,7 +144,7 @@ struct ContentView: View {
         .environment(\.defaultMinListRowHeight, 22)
         .toolbar {
             ToolbarItemGroup {
-                Button { store.refresh() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
+                Button { store.refreshManually() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
                 Button(role: .destructive) { confirmStopAll = true } label: { Label("Alle stoppen", systemImage: "stop.fill") }
                     .disabled(running == 0)
                 Button(role: .destructive) { confirmPurge = true } label: { Label("Test-Klone löschen", systemImage: "trash") }
@@ -230,7 +230,7 @@ struct ContentView: View {
                 }
                 Button("Reset") { confirmErase = d }.disabled(d.state != "Shutdown")
                 Button("Löschen", role: .destructive) { confirmDelete = d }.disabled(d.state != "Shutdown")
-            }.controlSize(.small).fixedSize().layoutPriority(2)
+            }.controlSize(.small).fixedSize().layoutPriority(2).disabled(store.isBusy(d.udid))
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
