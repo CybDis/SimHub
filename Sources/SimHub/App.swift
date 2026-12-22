@@ -6,7 +6,7 @@ struct SimHubApp: App {
     var body: some Scene {
         WindowGroup("SimHub") {
             ContentView().environmentObject(store)
-                .frame(minWidth: 1280, minHeight: 400)
+                .frame(minWidth: 1150, minHeight: 400)
                 .onAppear { store.start() }
         }
     }
@@ -110,7 +110,7 @@ struct ContentView: View {
             .padding(.horizontal, 12).padding(.vertical, 4)
             HStack(spacing: 12) {
                 head("Status", .status, 90)
-                head("Gerät", .name, 230, min: true)
+                head("Gerät", .name, 260, min: true)
                 head("Runtime", .runtime, 90)
                 head("Set", .set, 130)
                 head("Erstellt", .created, 95)
@@ -140,6 +140,7 @@ struct ContentView: View {
                 Text("Stand \(store.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
             }.padding(8).font(.caption)
         }
+        .environment(\.defaultMinListRowHeight, 22)
         .toolbar {
             ToolbarItemGroup {
                 Button { store.refresh() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
@@ -197,10 +198,11 @@ struct ContentView: View {
     func row(_ d: Device) -> some View {
         HStack(spacing: 12) {
             Text(d.statusText).fontWeight(.semibold).frame(width: 90, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
                 Text(d.name).lineLimit(1)
-                Text(d.udid).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
-            }.frame(minWidth: 230, alignment: .leading)
+                Text(String(d.udid.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                    .help(d.udid).textSelection(.enabled)
+            }.frame(minWidth: 260, alignment: .leading)
             Text(d.runtime).lineLimit(1).frame(width: 90, alignment: .leading)
             setBadge(d).frame(width: 130, alignment: .leading)
             Text(fmt(d.created)).frame(width: 95, alignment: .leading).monospacedDigit()
@@ -209,10 +211,11 @@ struct ContentView: View {
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
             Group {
                 if let img = store.shots[d.udid] {
-                    Image(nsImage: img).resizable().scaledToFit().frame(height: 80)
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary))
+                    Image(nsImage: img).resizable().scaledToFit().frame(height: 24)
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary))
+                        .help("Vorschau")
                 } else { Color.clear }
-            }.frame(width: 50, height: 80)
+            }.frame(width: 30, height: 24)
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 if d.state == "Booted" {
@@ -223,9 +226,10 @@ struct ContentView: View {
                 }
                 Button("Reset") { confirmErase = d }.disabled(d.state != "Shutdown")
                 Button("Löschen", role: .destructive) { confirmDelete = d }.disabled(d.state != "Shutdown")
-            }.fixedSize().layoutPriority(2)
+            }.controlSize(.small).fixedSize().layoutPriority(2)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 0)
+        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
         .contextMenu {
             Button("UDID kopieren") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.udid, forType: .string) }
         }
