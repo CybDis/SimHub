@@ -392,7 +392,7 @@ final class Store {
 
     func act(_ action: String, _ d: Device) {
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _ in
+        perform("\(action) \(d.name)", on: [d], state: state, hide: action == "delete" ? [d.udid] : []) { _, _ in
             if action == "open" {
                 return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid], timeout: Sh.actionTimeout)
             }
@@ -404,12 +404,14 @@ final class Store {
         let hide: Set<String> = action == "delete" ? Set(devs.map(\.udid)) : []
         let label = ["shutdown": "stoppen", "boot": "starten", "delete": "löschen"][action] ?? action
         let state = ["boot": "Booting", "shutdown": "Shutting Down"][action]
-        perform("\(devs.count) Geräte \(label)", on: devs, state: state, hide: hide) { rep in
+        perform("\(devs.count) Geräte \(label)", on: devs, state: state, hide: hide) { rep, done in
             var fail = 0
             for (i, d) in devs.enumerated() {
                 rep(Double(i) / Double(max(devs.count, 1)), "\(d.name) (\(i + 1)/\(devs.count))")
                 let r = Sh.simctl(d.setPath, [action, d.udid], timeout: Sh.actionTimeout)
-                if !(r.code == 0 || r.code == 149 || r.code == 164) { fail += 1 }
+                let ok = r.code == 0 || r.code == 149 || r.code == 164
+                if !ok { fail += 1 }
+                done(d.udid, ok)
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
         }
@@ -417,11 +419,14 @@ final class Store {
 
     func stopAll() {
         let running = visible.filter { $0.isRunning }
-        perform("\(running.count) Geräte stoppen", on: running, state: "Shutting Down") { rep in
+        perform("\(running.count) Geräte stoppen", on: running, state: "Shutting Down") { rep, done in
             var fail = 0
             for (i, d) in running.enumerated() {
                 rep(Double(i) / Double(max(running.count, 1)), "Stoppe \(d.name) (\(i + 1)/\(running.count))")
-                let r = Sh.simctl(d.setPath, ["shutdown", d.udid], timeout: Sh.actionTimeout); if r.code != 0 && r.code != 149 { fail += 1 }
+                let r = Sh.simctl(d.setPath, ["shutdown", d.udid], timeout: Sh.actionTimeout)
+                let ok = r.code == 0 || r.code == 149
+                if !ok { fail += 1 }
+                done(d.udid, ok)
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
         }
@@ -432,55 +437,78 @@ final class Store {
 
     func deleteIdle() {
         let victims = visible.filter(Self.isIdleClone)
-        perform("\(victims.count) Klone löschen", on: victims, hide: Set(victims.map(\.udid))) { rep in
+        perform("\(victims.count) Klone löschen", on: victims, hide: Set(victims.map(\.udid))) { rep, done in
             var fail = 0
             for (i, d) in victims.enumerated() {
                 rep(Double(i) / Double(max(victims.count, 1)), "Lösche \(d.name) (\(i + 1)/\(victims.count))")
-                if Sh.simctl(d.setPath, ["delete", d.udid], timeout: Sh.actionTimeout).code != 0 { fail += 1 }
+                let ok = Sh.simctl(d.setPath, ["delete", d.udid], timeout: Sh.actionTimeout).code == 0
+                if !ok { fail += 1 }
+                done(d.udid, ok)
             }
             return (Int32(fail), "", "\(fail) fehlgeschlagen")
         }
     }
 
-    private func perform(_ l: String, on targets: [Device], state: String? = nil, hide: Set<String> = [], _ work: @escaping @Sendable (@Sendable (Double, String) -> Void) -> (code: Int32, out: String, err: String)) {
+    // Noch nicht abgeschlossene Geräte einer Aktion.
+    @MainActor private final class Job {
+        var open: [String]
+        init(_ ids: [String]) { open = ids }
+    }
+
+    private func perform(_ l: String, on targets: [Device], state: String? = nil, hide: Set<String> = [], _ work: @escaping @Sendable (_ rep: @Sendable (Double, String) -> Void, _ done: @Sendable (String, Bool) -> Void) -> (code: Int32, out: String, err: String)) {
         let ids = targets.map(\.udid)
+        let job = Job(ids)
         pending += 1; busy = true; hidden.formUnion(hide)
         for id in ids {
             busyCounts[id, default: 0] += 1
             if let state { stateOverrides[id] = state }
         }
         message = "\(l) …"; report(0, l)
+        // Alle Rückmeldungen über die Main-Queue: FIFO, finish läuft garantiert zuletzt.
         let rep: @Sendable (Double, String) -> Void = { v, t in
             DispatchQueue.main.async { MainActor.assumeIsolated { self.report(v, t) } }
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = work(rep)
-            // Gleiche Queue wie die Fortschrittsmeldungen: läuft garantiert nach allen.
+        let done: @Sendable (String, Bool) -> Void = { id, ok in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(l, ids: ids, state: state, hide: hide, result: r) }
+                MainActor.assumeIsolated {
+                    guard let i = job.open.firstIndex(of: id) else { return }
+                    job.open.remove(at: i)
+                    self.complete(id, ok: ok, state: state, delete: hide.contains(id))
+                    self.refresh()
+                }
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = work(rep, done)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.finish(l, job: job, state: state, hide: hide, result: r) }
             }
         }
     }
 
-    private func finish(_ l: String, ids: [String], state: String?, hide: Set<String>, result r: (code: Int32, out: String, err: String)) {
+    private func complete(_ id: String, ok: Bool, state: String?, delete: Bool) {
+        generation += 1     // laufende ältere Scans dürfen diesen Stand nicht überschreiben
+        if ok {
+            if delete {
+                devices.removeAll { $0.udid == id }
+            } else if let state, let i = devices.firstIndex(where: { $0.udid == id }) {
+                // Bis zum Folgescan nicht auf den alten Status zurückspringen.
+                devices[i].state = state == "Shutting Down" ? "Shutdown" : state
+            }
+        }
+        if delete { hidden.remove(id) }   // bei Fehler erscheint die Zeile wieder
+        let n = (busyCounts[id] ?? 1) - 1
+        busyCounts[id] = n > 0 ? n : nil
+        if n <= 0 { stateOverrides[id] = nil }
+    }
+
+    private func finish(_ l: String, job: Job, state: String?, hide: Set<String>, result r: (code: Int32, out: String, err: String)) {
         generation += 1
         pending -= 1; busy = pending > 0
         let ok = r.code == 0 || r.code == 149 || r.code == 164
         message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
-        if ok {
-            devices.removeAll { hide.contains($0.udid) }
-            // Bis zum Folgescan nicht auf den alten Status zurückspringen.
-            if let state {
-                let done = state == "Shutting Down" ? "Shutdown" : state
-                for i in devices.indices where ids.contains(devices[i].udid) { devices[i].state = done }
-            }
-        }
-        hidden.subtract(hide)   // bei Fehler erscheinen die Zeilen wieder
-        for id in ids {
-            let n = (busyCounts[id] ?? 1) - 1
-            busyCounts[id] = n > 0 ? n : nil
-            if n <= 0 { stateOverrides[id] = nil }
-        }
+        for id in job.open { complete(id, ok: ok, state: state, delete: hide.contains(id)) }
+        job.open = []
         report(busy ? 0.5 : 1, "Fertig")
         refresh()
     }
