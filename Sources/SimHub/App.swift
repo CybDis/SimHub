@@ -2,10 +2,10 @@ import SwiftUI
 
 @main
 struct SimHubApp: App {
-    @StateObject private var store = Store()
+    @State private var store = Store()
     var body: some Scene {
         WindowGroup("SimHub") {
-            ContentView().environmentObject(store)
+            ContentView().environment(store)
                 .frame(minWidth: 1230, minHeight: 400)
                 .onAppear { store.start() }
         }
@@ -13,7 +13,7 @@ struct SimHubApp: App {
 }
 
 struct ContentView: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     @State private var confirmStopAll = false
     @State private var confirmDelete: Device?
     @State private var confirmErase: Device?
@@ -35,22 +35,24 @@ struct ContentView: View {
         }.buttonStyle(.plain)
     }
 
-    func less(_ a: Device, _ b: Device, _ k: SortKey) -> Bool {
-        let order = ["Booted": 0, "Booting": 1, "Shutting Down": 2, "Shutdown": 3]
+    func compare(_ a: Device, _ b: Device, _ k: SortKey) -> ComparisonResult {
+        func order<T: Comparable>(_ x: T, _ y: T) -> ComparisonResult {
+            x < y ? .orderedAscending : (x > y ? .orderedDescending : .orderedSame)
+        }
         switch k {
-        case .status: return (order[a.state] ?? 9) < (order[b.state] ?? 9)
-        case .name: return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        case .runtime: return a.runtime.localizedStandardCompare(b.runtime) == .orderedAscending
-        case .set: return a.setLabel < b.setLabel
-        case .created: return (a.created ?? .distantPast) < (b.created ?? .distantPast)
-        case .lastUsed: return (a.lastUsed ?? .distantPast) < (b.lastUsed ?? .distantPast)
-        case .cpu: return a.cpu < b.cpu
-        case .mem: return a.memMB < b.memMB
+        case .status: return order(Device.stateOrder[a.state] ?? 9, Device.stateOrder[b.state] ?? 9)
+        case .name: return a.name.localizedStandardCompare(b.name)
+        case .runtime: return a.runtime.localizedStandardCompare(b.runtime)
+        case .set: return order(a.setLabel, b.setLabel)
+        case .created: return order(a.created ?? .distantPast, b.created ?? .distantPast)
+        case .lastUsed: return order(a.lastUsed ?? .distantPast, b.lastUsed ?? .distantPast)
+        case .cpu: return order(a.cpu, b.cpu)
+        case .mem: return order(a.memMB, b.memMB)
         }
     }
 
-    var shown: [Device] {
-        var base = store.onlyRunning ? store.visible.filter { $0.isRunning } : store.visible
+    func shown(from visible: [Device]) -> [Device] {
+        var base = store.onlyRunning ? visible.filter { $0.isRunning } : visible
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         if !q.isEmpty {
             base = base.filter { d in
@@ -59,19 +61,24 @@ struct ContentView: View {
         }
         guard let k = sortKey else { return base }
         return base.sorted { a, b in
-            if less(a, b, k) != less(b, a, k) { return ascending ? less(a, b, k) : less(b, a, k) }
+            let r = compare(a, b, k)
+            if r != .orderedSame { return r == (ascending ? .orderedAscending : .orderedDescending) }
             if a.name != b.name { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
             return a.udid < b.udid   // stabile Reihenfolge bei Gleichstand
         }
     }
-    var selected: [Device] { store.visible.filter { selection.contains($0.id) } }
-    var running: Int { store.visible.filter { $0.isRunning }.count }
-    var idleClones: Int { store.visible.filter { $0.setPath != nil && !$0.isRunning }.count }
 
     var body: some View {
+        @Bindable var store = store
+        let visible = store.visible
+        let shown = shown(from: visible)
+        let selected = visible.filter { selection.contains($0.id) }
+        let running = visible.filter { $0.isRunning }.count
+        let idleClones = visible.filter { $0.setPath != nil && !$0.isRunning }.count
+
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Text("\(running) aktiv / \(store.visible.count) gesamt" + (query.isEmpty ? "" : " · \(shown.count) Treffer")).font(.headline)
+                Text("\(running) aktiv / \(visible.count) gesamt" + (query.isEmpty ? "" : " · \(shown.count) Treffer")).font(.headline)
                 Text("Load \(store.load)").foregroundStyle(.secondary)
                 Spacer()
                 HStack(spacing: 4) {
@@ -127,7 +134,11 @@ struct ContentView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
             List(selection: $selection) {
-                ForEach(shown) { d in row(d) }
+                ForEach(shown) { d in
+                    DeviceRow(device: d, thumbnail: store.shots[d.udid], busy: store.isBusy(d.udid),
+                              act: { store.act($0, d) }, reset: { confirmErase = d }, delete: { confirmDelete = d })
+                        .equatable()
+                }
             }
             }
             Divider()
@@ -179,15 +190,34 @@ struct ContentView: View {
             Button("Abbrechen", role: .cancel) { confirmErase = nil }
         } message: { Text("Löscht alle Daten und Apps auf diesem Simulator.") }
     }
+}
 
-    func fmt(_ d: Date?) -> String {
-        guard let d else { return "–" }
-        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE")
-        f.dateFormat = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "dd.MM. HH:mm" : "dd.MM.yy HH:mm"
-        return f.string(from: d)
+struct DeviceRow: View, Equatable {
+    let device: Device
+    let thumbnail: NSImage?
+    let busy: Bool
+    let act: (String) -> Void
+    let reset: () -> Void
+    let delete: () -> Void
+
+    nonisolated static func == (a: DeviceRow, b: DeviceRow) -> Bool {
+        a.device == b.device && a.thumbnail === b.thumbnail && a.busy == b.busy
     }
 
-    func setBadge(_ d: Device) -> some View {
+    private static let cores = ProcessInfo.processInfo.activeProcessorCount
+    private static func formatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter(); f.locale = Locale(identifier: "de_DE"); f.dateFormat = format
+        return f
+    }
+    private static let sameYear = formatter("dd.MM. HH:mm")
+    private static let otherYear = formatter("dd.MM.yy HH:mm")
+
+    private func fmt(_ d: Date?) -> String {
+        guard let d else { return "–" }
+        return (Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? Self.sameYear : Self.otherYear).string(from: d)
+    }
+
+    private func setBadge(_ d: Device) -> some View {
         let std = d.setPath == nil
         return Text(std ? "★ Standard" : "⧉ " + d.setLabel)
             .font(.caption.weight(.semibold))
@@ -196,13 +226,14 @@ struct ContentView: View {
             .overlay(Capsule().stroke(Color.primary.opacity(std ? 0 : 0.5), style: StrokeStyle(lineWidth: 1, dash: std ? [] : [3, 2])))
     }
 
-    func row(_ d: Device) -> some View {
-        HStack(spacing: 12) {
+    var body: some View {
+        let d = device
+        return HStack(spacing: 12) {
             Text(d.statusText).fontWeight(.semibold).frame(width: 90, alignment: .leading)
             HStack(spacing: 6) {
                 Text(d.name).lineLimit(1)
                 Text(String(d.udid.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    .help(d.udid).textSelection(.enabled)
+                    .help(d.udid)
             }.frame(minWidth: 260, alignment: .leading)
             Text(d.runtime).lineLimit(1).frame(width: 90, alignment: .leading)
             setBadge(d).frame(width: 130, alignment: .leading)
@@ -210,11 +241,11 @@ struct ContentView: View {
             Text(fmt(d.lastUsed)).frame(width: 95, alignment: .leading).monospacedDigit()
             Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu) : "–").frame(width: 70, alignment: .trailing).monospacedDigit()
                 .help("Prozent eines Kerns (100 % = 1 Kern voll ausgelastet)")
-            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(ProcessInfo.processInfo.activeProcessorCount)) : "–").frame(width: 80, alignment: .trailing).monospacedDigit()
-                .help("Prozent der gesamten CPU (alle \(ProcessInfo.processInfo.activeProcessorCount) Kerne = 100 %)")
+            Text(d.procs > 0 ? String(format: "%.0f %%", d.cpu / Double(Self.cores)) : "–").frame(width: 80, alignment: .trailing).monospacedDigit()
+                .help("Prozent der gesamten CPU (alle \(Self.cores) Kerne = 100 %)")
             Text(d.procs > 0 ? (d.memMB >= 1024 ? String(format: "%.1f GB", Double(d.memMB) / 1024) : "\(d.memMB) MB") : "–").frame(width: 75, alignment: .trailing).monospacedDigit()
             Group {
-                if let img = store.shots[d.udid] {
+                if let img = thumbnail {
                     Image(nsImage: img).resizable().scaledToFit().frame(height: 24)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary))
                         .help("Vorschau")
@@ -223,14 +254,14 @@ struct ContentView: View {
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 if d.state == "Booted" {
-                    Button("■ Stop") { store.act("shutdown", d) }
-                    if d.setPath == nil { Button("Fenster") { store.act("open", d) } }
+                    Button("■ Stop") { act("shutdown") }
+                    if d.setPath == nil { Button("Fenster") { act("open") } }
                 } else if d.state == "Shutdown" {
-                    Button("▶ Start") { store.act("boot", d) }
+                    Button("▶ Start") { act("boot") }
                 }
-                Button("Reset") { confirmErase = d }.disabled(d.state != "Shutdown")
-                Button("Löschen", role: .destructive) { confirmDelete = d }.disabled(d.state != "Shutdown")
-            }.controlSize(.small).fixedSize().layoutPriority(2).disabled(store.isBusy(d.udid))
+                Button("Reset") { reset() }.disabled(d.state != "Shutdown")
+                Button("Löschen", role: .destructive) { delete() }.disabled(d.state != "Shutdown")
+            }.controlSize(.small).fixedSize().layoutPriority(2).disabled(busy)
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))

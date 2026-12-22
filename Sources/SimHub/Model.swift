@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ImageIO
+import Observation
 
 struct Device: Identifiable, Hashable {
     var id: String { udid }
@@ -16,6 +17,7 @@ struct Device: Identifiable, Hashable {
     let created: Date?
     let lastUsed: Date?
 
+    static let stateOrder = ["Booted": 0, "Booting": 1, "Shutting Down": 2, "Shutdown": 3]
     var isRunning: Bool { state != "Shutdown" }
     var statusText: String {
         switch state {
@@ -186,9 +188,8 @@ enum Scanner {
                 }
             }
         }
-        let order = ["Booted": 0, "Booting": 1, "Shutting Down": 2, "Shutdown": 3]
         return out.sorted {
-            let a = order[$0.state] ?? 9, b = order[$1.state] ?? 9
+            let a = Device.stateOrder[$0.state] ?? 9, b = Device.stateOrder[$1.state] ?? 9
             if a != b { return a < b }
             if $0.setLabel != $1.setLabel { return $0.setLabel < $1.setLabel }
             if $0.runtime != $1.runtime { return $0.runtime < $1.runtime }
@@ -230,14 +231,15 @@ enum Scanner {
 }
 
 @MainActor
-final class Store: ObservableObject {
-    @Published var devices: [Device] = []
-    @Published var shots: [String: NSImage] = [:]
-    @Published var message = ""
-    @Published var load = ""
-    @Published var updated = Date()
-    @Published var onlyRunning = false
-    @Published var showPreview = true {
+@Observable
+final class Store {
+    var devices: [Device] = []
+    var shots: [String: NSImage] = [:]
+    var message = ""
+    var load = ""
+    var updated = Date()
+    var onlyRunning = false
+    var showPreview = true {
         didSet {
             guard showPreview != oldValue else { return }
             shotGeneration += 1
@@ -245,22 +247,22 @@ final class Store: ObservableObject {
             if showPreview { fetchShots() } else { shots = [:] }
         }
     }
-    private var shooting = false
-    private var lastShot = Date.distantPast
-    private var shotGeneration = 0
+    @ObservationIgnored private var shooting = false
+    @ObservationIgnored private var lastShot = Date.distantPast
+    @ObservationIgnored private var shotGeneration = 0
     private let shotQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .utility; return q
     }()
-    @Published var busy = false
-    @Published var progress: Double? = nil      // nil = nichts aktiv
-    @Published var progressText = ""
-    @Published var loadedOnce = false
-    @Published var refreshing = false           // nur manuell ausgelöste Aktualisierung
-    @Published private var stateOverrides: [String: String] = [:]
-    @Published private var busyCounts: [String: Int] = [:]
+    var busy = false
+    var progress: Double? = nil      // nil = nichts aktiv
+    var progressText = ""
+    var loadedOnce = false
+    var refreshing = false           // nur manuell ausgelöste Aktualisierung
+    private var stateOverrides: [String: String] = [:]
+    private var busyCounts: [String: Int] = [:]
     func isBusy(_ udid: String) -> Bool { busyCounts[udid] != nil }
-    @Published var hidden: Set<String> = []   // gerade gelöschte Geräte: sofort ausblenden
-    private var pending = 0
+    var hidden: Set<String> = []   // gerade gelöschte Geräte: sofort ausblenden
+    @ObservationIgnored private var pending = 0
     var visible: [Device] {
         devices.compactMap { d in
             if hidden.contains(d.udid) { return nil }
@@ -269,11 +271,11 @@ final class Store: ObservableObject {
             return copy
         }
     }
-    private var loop: Task<Void, Never>?
-    private var sleeper: Task<Void, Never>?
-    private var needsRescan = false
-    private var generation = 0      // steigt nach jeder Aktion; ältere Scans werden verworfen
-    private var appActive = true
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var sleeper: Task<Void, Never>?
+    @ObservationIgnored private var needsRescan = false
+    @ObservationIgnored private var generation = 0      // steigt nach jeder Aktion; ältere Scans werden verworfen
+    @ObservationIgnored private var appActive = true
 
     func start() {
         guard loop == nil else { return }
