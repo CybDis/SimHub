@@ -273,9 +273,11 @@ struct UpdateAge: View {
     var body: some View {
         TimelineView(.periodic(from: updated, by: 1)) { context in
             let s = max(0, Int(context.date.timeIntervalSince(updated).rounded()))
-            Text("Stand " + (s < 60 ? "\(s)s" : "\(s / 60)min \(s % 60)s") + " alt")
-                .monospacedDigit().foregroundStyle(.secondary)
-                .help(Self.time.string(from: updated))
+            if s > 10 {     // nur melden, wenn der Scan hängt
+                Text("⚠ Stand " + (s < 60 ? "\(s)s" : "\(s / 60)min \(s % 60)s") + " alt")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                    .help(Self.time.string(from: updated))
+            }
         }
     }
 }
