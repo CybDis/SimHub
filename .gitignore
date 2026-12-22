@@ -1,4 +1,6 @@
 .build/
 SimHub.app/
+SimHub-*.zip
+build.local
 .DS_Store
 .swiftpm/
