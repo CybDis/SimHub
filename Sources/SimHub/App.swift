@@ -24,7 +24,8 @@ enum Col {
     static let cpuTotal: CGFloat = 80
     static let mem: CGFloat = 75
     static let preview: CGFloat = 30
-    static let actions: CGFloat = 256
+    static let actions: CGFloat = 184            // Start/Stop, Reset, Löschen
+    static let actionsWithWindow: CGFloat = 250  // zusätzlich „Fenster“
 }
 
 struct ContentView: View {
@@ -36,7 +37,8 @@ struct ContentView: View {
     @State private var selection = Set<String>()
     @State private var query = ""
     @State private var confirmBulkDelete = false
-    @FocusState private var searchFocused: Bool
+    private enum Field { case search, list }
+    @FocusState private var focus: Field?
     @State private var rowFrame = CGRect.zero     // Lage des Zeileninhalts, inkl. Listenrand und Scrollbalken
     enum SortKey: String { case status, name, runtime, set, created, lastUsed, cpu, cpuTotal, mem }
     @AppStorage("sortKey") private var sortKey: SortKey?
@@ -110,6 +112,8 @@ struct ContentView: View {
         let selected = shown.filter { selection.contains($0.id) }
         let running = visible.filter { $0.isRunning }.count
         let idleClones = visible.filter(Store.isIdleClone).count
+        // „Fenster“ gibt es nur für laufende Standard-Geräte; sonst gehört der Platz der Spalte „Gerät“.
+        let actionsWidth = shown.contains { $0.state == "Booted" && $0.setPath == nil } ? Col.actionsWithWindow : Col.actions
 
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -117,7 +121,8 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190).focused($searchFocused)
+                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190).focused($focus, equals: .search)
+                        .onExitCommand { query = ""; focus = .list }
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary)
                     }
@@ -153,7 +158,7 @@ struct ContentView: View {
                 head("CPU gesamt", .cpuTotal, Col.cpuTotal, .trailing)
                 head("RAM", .mem, Col.mem, .trailing)
                 Color.clear.frame(width: Col.preview, height: 1)
-                Color.clear.frame(width: Col.actions, height: 1)
+                Color.clear.frame(width: actionsWidth, height: 1)
             }
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
             .frame(maxWidth: rowFrame.width > 0 ? rowFrame.width : .infinity)     // maxWidth: Fenster bleibt verkleinerbar
@@ -166,7 +171,7 @@ struct ContentView: View {
             } else {
             List(selection: $selection) {
                 ForEach(shown) { d in
-                    DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid),
+                    DeviceRow(device: d, preview: store.preview(for: d), busy: store.isBusy(d.udid), actionsWidth: actionsWidth,
                               act: { store.act($0, d) }, reset: { confirmErase = d }, delete: { confirmDelete = d })
                         .equatable()
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
@@ -176,6 +181,8 @@ struct ContentView: View {
                         }
                 }
             }
+            .focused($focus, equals: .list)
+            .onAppear { focus = .list }
             .onDeleteCommand {
                 if selected.contains(where: { $0.state == "Shutdown" }) { confirmBulkDelete = true }
             }
@@ -185,9 +192,10 @@ struct ContentView: View {
             Footer()
         }
         .environment(\.defaultMinListRowHeight, 22)
+        .background(NoInitialFocus())
         .background {
             // Unsichtbarer Knopf, nur für ⌘F
-            Button("Suchen") { searchFocused = true }
+            Button("Suchen") { focus = .search }
                 .keyboardShortcut("f").opacity(0).accessibilityHidden(true)
         }
         .onChange(of: store.devices) { _, devices in
@@ -232,6 +240,19 @@ struct ContentView: View {
             Button("Abbrechen", role: .cancel) {}
         } message: { _ in Text("Löscht alle Daten und Apps auf diesem Simulator.") }
     }
+}
+
+// AppKit gäbe sonst beim Öffnen des Fensters dem Suchfeld den Tastaturfokus.
+struct NoInitialFocus: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async { window.makeFirstResponder(nil) }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
 }
 
 // Eigene Views, damit häufige Updates (Load, Zeitstempel, Fortschritt) nicht die ganze Liste neu berechnen.
@@ -314,12 +335,13 @@ struct DeviceRow: View, Equatable {
     let device: Device
     let preview: Preview
     let busy: Bool
+    let actionsWidth: CGFloat
     let act: (String) -> Void
     let reset: () -> Void
     let delete: () -> Void
 
     nonisolated static func == (a: DeviceRow, b: DeviceRow) -> Bool {
-        a.device == b.device && a.busy == b.busy && same(a.preview, b.preview)
+        a.device == b.device && a.busy == b.busy && a.actionsWidth == b.actionsWidth && same(a.preview, b.preview)
     }
 
     private nonisolated static func same(_ a: Preview, _ b: Preview) -> Bool {
@@ -366,10 +388,14 @@ struct DeviceRow: View, Equatable {
         let d = device
         return HStack(spacing: Col.spacing) {
             Text(d.statusText).fontWeight(.semibold).frame(width: Col.status, alignment: .leading)
-            HStack(spacing: 6) {
-                Text(d.name).lineLimit(1).truncationMode(.tail).layoutPriority(1).help(d.name)
-                Text(String(d.udid.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    .lineLimit(1).help(d.udid)
+            // Reicht der Platz nicht für beides, fällt das UDID-Kürzel ganz weg.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(d.name).lineLimit(1).help(d.name)
+                    Text(String(d.udid.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).help(d.udid)
+                }.fixedSize()
+                Text(d.name).lineLimit(1).truncationMode(.tail).help(d.name)
             }.frame(minWidth: Col.nameMin, maxWidth: .infinity, alignment: .leading)
             Text(d.runtime).lineLimit(1).frame(width: Col.runtime, alignment: .leading)
             setBadge(d).frame(width: Col.set, alignment: .leading)
@@ -400,7 +426,7 @@ struct DeviceRow: View, Equatable {
                 }
                 Button("Reset") { reset() }.disabled(d.state != "Shutdown")
                 Button("Löschen", role: .destructive) { delete() }.disabled(d.state != "Shutdown")
-            }.controlSize(.small).fixedSize().frame(width: Col.actions, alignment: .leading).disabled(busy)
+            }.controlSize(.small).fixedSize().frame(width: actionsWidth, alignment: .trailing).disabled(busy)
         }
         .padding(.vertical, 0)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
