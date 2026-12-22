@@ -21,7 +21,7 @@ struct ContentView: View {
     @State private var selection = Set<String>()
     @State private var query = ""
     @State private var confirmBulkDelete = false
-    enum SortKey { case status, name, runtime, set, created, lastUsed, cpu, mem }
+    enum SortKey { case status, name, runtime, set, created, lastUsed, cpu, cpuTotal, mem }
     @State private var sortKey: SortKey? = nil
     @State private var ascending = true
 
@@ -30,9 +30,13 @@ struct ContentView: View {
             if sortKey == key { ascending.toggle() } else { sortKey = key; ascending = true }
         } label: {
             Text(title + (sortKey == key ? (ascending ? " ▲" : " ▼") : ""))
-                .frame(minWidth: min ? w : w, maxWidth: min ? nil : w, alignment: al)
+                .frame(minWidth: w, maxWidth: min ? nil : w, alignment: al)
                 .contentShape(Rectangle())   // ganze Spaltenbreite klickbar
         }.buttonStyle(.plain)
+    }
+
+    private func presence(_ item: Binding<Device?>) -> Binding<Bool> {
+        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 
     func compare(_ a: Device, _ b: Device, _ k: SortKey) -> ComparisonResult {
@@ -46,8 +50,9 @@ struct ContentView: View {
         case .set: return order(a.setLabel, b.setLabel)
         case .created: return order(a.created ?? .distantPast, b.created ?? .distantPast)
         case .lastUsed: return order(a.lastUsed ?? .distantPast, b.lastUsed ?? .distantPast)
-        case .cpu: return order(a.cpu, b.cpu)
-        case .mem: return order(a.memMB, b.memMB)
+        // grob gerundet, damit die Zeilen bei kleinen Schwankungen nicht ständig springen
+        case .cpu, .cpuTotal: return order((a.cpu / 5).rounded(), (b.cpu / 5).rounded())
+        case .mem: return order((Double(a.memMB) / 50).rounded(), (Double(b.memMB) / 50).rounded())
         }
     }
 
@@ -72,9 +77,9 @@ struct ContentView: View {
         @Bindable var store = store
         let visible = store.visible
         let shown = shown(from: visible)
-        let selected = visible.filter { selection.contains($0.id) }
+        let selected = shown.filter { selection.contains($0.id) }
         let running = visible.filter { $0.isRunning }.count
-        let idleClones = visible.filter { $0.setPath != nil && !$0.isRunning }.count
+        let idleClones = visible.filter(Store.isIdleClone).count
 
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -93,7 +98,7 @@ struct ContentView: View {
                 Toggle("Nur laufende", isOn: $store.onlyRunning)
                 Toggle("Vorschau", isOn: $store.showPreview)
             }.padding(10)
-            if !selection.isEmpty {
+            if !selected.isEmpty {
                 HStack(spacing: 10) {
                     Text("\(selected.count) ausgewählt").fontWeight(.semibold)
                     Button("■ Stop") { store.bulk("shutdown", selected.filter { $0.state == "Booted" }) }
@@ -123,7 +128,7 @@ struct ContentView: View {
                 head("Erstellt", .created, 95)
                 head("Zuletzt benutzt", .lastUsed, 95)
                 head("CPU/Kern", .cpu, 70, .trailing)
-                head("CPU gesamt", .cpu, 80, .trailing)
+                head("CPU gesamt", .cpuTotal, 80, .trailing)
                 head("RAM", .mem, 75, .trailing)
                 Spacer()
             }.font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 4)
@@ -153,6 +158,10 @@ struct ContentView: View {
             }.padding(8).font(.caption)
         }
         .environment(\.defaultMinListRowHeight, 22)
+        .onChange(of: store.devices) { _, devices in
+            let kept = selection.intersection(devices.map(\.udid))
+            if kept != selection { selection = kept }
+        }
         .toolbar {
             ToolbarItemGroup {
                 Button { store.refreshManually() } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }
@@ -175,20 +184,20 @@ struct ContentView: View {
             Button("Alle stoppen", role: .destructive) { store.stopAll() }
         } message: { Text("Laufende UI-Tests (xcodebuild) können dadurch abbrechen.") }
         .confirmationDialog("\(idleClones) gestoppte Test-Klone löschen?", isPresented: $confirmPurge) {
-            Button("Löschen", role: .destructive) { store.deleteIdle("XCTestDevices") }
-        } message: { Text("Nur gestoppte Geräte außerhalb des Standard-Sets. Xcode legt sie bei Bedarf neu an.") }
-        .confirmationDialog("\(confirmDelete?.name ?? "") löschen?", isPresented: .constant(confirmDelete != nil)) {
-            Button("Löschen", role: .destructive) { if let d = confirmDelete { store.act("delete", d) }; confirmDelete = nil }
-            Button("Abbrechen", role: .cancel) { confirmDelete = nil }
-        } message: {
-            Text(confirmDelete?.setPath == nil
+            Button("Löschen", role: .destructive) { store.deleteIdle() }
+        } message: { Text("Löscht alle gestoppten Geräte aus sämtlichen Sets außer Standard. Xcode legt Test-Klone bei Bedarf neu an.") }
+        .confirmationDialog("\(confirmDelete?.name ?? "") löschen?", isPresented: presence($confirmDelete), presenting: confirmDelete) { d in
+            Button("Löschen", role: .destructive) { store.act("delete", d) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { d in
+            Text(d.setPath == nil
                  ? "Achtung: Standard-Simulator. Das Gerät samt allen Apps und Daten wird endgültig entfernt."
-                 : "Test-Klon aus \(confirmDelete?.setLabel ?? ""). Xcode legt bei Bedarf neue an.")
+                 : "Test-Klon aus \(d.setLabel). Xcode legt bei Bedarf neue an.")
         }
-        .confirmationDialog("\(confirmErase?.name ?? "") zurücksetzen?", isPresented: .constant(confirmErase != nil)) {
-            Button("Zurücksetzen", role: .destructive) { if let d = confirmErase { store.act("erase", d) }; confirmErase = nil }
-            Button("Abbrechen", role: .cancel) { confirmErase = nil }
-        } message: { Text("Löscht alle Daten und Apps auf diesem Simulator.") }
+        .confirmationDialog("\(confirmErase?.name ?? "") zurücksetzen?", isPresented: presence($confirmErase), presenting: confirmErase) { d in
+            Button("Zurücksetzen", role: .destructive) { store.act("erase", d) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { _ in Text("Löscht alle Daten und Apps auf diesem Simulator.") }
     }
 }
 

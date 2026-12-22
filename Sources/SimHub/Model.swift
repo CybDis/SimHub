@@ -90,8 +90,8 @@ enum Scanner {
 
     // libproc statt `ps`: deutlich schneller (ps brauchte unter Last >90 s) und liefert
     // den echten physischen Speicherverbrauch (footprint) statt der doppelt zählenden RSS.
-    static var prevCPU: [Int: UInt64] = [:]
-    static var prevWall: UInt64 = 0
+    nonisolated(unsafe) static var prevCPU: [Int: UInt64] = [:]
+    nonisolated(unsafe) static var prevWall: UInt64 = 0
     static let timebase: mach_timebase_info_data_t = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return t }()
 
     static func processes() -> [Proc] {
@@ -198,8 +198,8 @@ enum Scanner {
         }
     }
 
-    private static var createdCache: [String: Date] = [:]
-    private static var usedCache: [String: (modified: Date, used: Date?)] = [:]
+    private nonisolated(unsafe) static var createdCache: [String: Date] = [:]
+    private nonisolated(unsafe) static var usedCache: [String: (modified: Date, used: Date?)] = [:]
 
     static func dates(set: String?, udid: String) -> (created: Date?, lastUsed: Date?) {
         let dir = (set ?? home + "/Library/Developer/CoreSimulator/Devices") + "/" + udid
@@ -327,9 +327,9 @@ final class Store {
         let manual = refreshing
         let gen = generation
         if !busy && !loadedOnce { report(0, "Starte …") }
-        let rep: @Sendable (Double, String) -> Void = { [weak self] v, t in
+        let rep: @Sendable (Double, String) -> Void = { v, t in
             Task { @MainActor in
-                guard let self, !self.busy, !self.loadedOnce else { return }
+                guard !self.busy, !self.loadedOnce else { return }
                 self.report(v, t)
             }
         }
@@ -363,21 +363,20 @@ final class Store {
         shooting = true; lastShot = Date()
         let gen = shotGeneration
         for d in booted {
-            shotQueue.addOperation { [weak self] in
+            shotQueue.addOperation {
                 guard let img = Scanner.screenshot(d) else { return }   // alte Vorschau behalten
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self, gen == self.shotGeneration,
+                        guard gen == self.shotGeneration,
                               self.devices.contains(where: { $0.udid == d.udid && $0.state == "Booted" }) else { return }
                         self.shots[d.udid] = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
                     }
                 }
             }
         }
-        shotQueue.addBarrierBlock { [weak self] in
+        shotQueue.addBarrierBlock {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
                     self.shooting = false
                     if gen != self.shotGeneration { self.fetchShots() }
                 }
@@ -422,8 +421,11 @@ final class Store {
         }
     }
 
-    func deleteIdle(_ set: String) {
-        let victims = visible.filter { $0.setLabel == set && !$0.isRunning && $0.setPath != nil }
+    // Gemeinsam für Zählung und Löschen: gestoppte Geräte aller Nicht-Standard-Sets.
+    nonisolated static func isIdleClone(_ d: Device) -> Bool { d.setPath != nil && !d.isRunning }
+
+    func deleteIdle() {
+        let victims = visible.filter(Self.isIdleClone)
         perform("\(victims.count) Klone löschen", on: victims, hide: Set(victims.map(\.udid))) { rep in
             var fail = 0
             for (i, d) in victims.enumerated() {
@@ -442,8 +444,8 @@ final class Store {
             if let state { stateOverrides[id] = state }
         }
         message = "\(l) …"; report(0, l)
-        let rep: @Sendable (Double, String) -> Void = { [weak self] v, t in
-            Task { @MainActor in self?.report(v, t) }
+        let rep: @Sendable (Double, String) -> Void = { v, t in
+            Task { @MainActor in self.report(v, t) }
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let r = work(rep)
