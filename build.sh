@@ -18,5 +18,5 @@ cat > $APP/Contents/Info.plist <<PL
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PL
-codesign --force --sign - $APP
+codesign --force --sign "8C38894A42E58DFFDBD08F5DD969245336DFCA48" $APP
 echo "OK: $PWD/$APP"

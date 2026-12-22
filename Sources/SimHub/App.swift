@@ -18,6 +18,9 @@ struct ContentView: View {
     @State private var confirmDelete: Device?
     @State private var confirmErase: Device?
     @State private var confirmPurge = false
+    @State private var selection = Set<String>()
+    @State private var query = ""
+    @State private var confirmBulkDelete = false
     enum SortKey { case status, name, runtime, set, created, lastUsed, cpu, mem }
     @State private var sortKey: SortKey? = nil
     @State private var ascending = true
@@ -46,7 +49,13 @@ struct ContentView: View {
     }
 
     var shown: [Device] {
-        let base = store.onlyRunning ? store.devices.filter { $0.isRunning } : store.devices
+        var base = store.onlyRunning ? store.visible.filter { $0.isRunning } : store.visible
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if !q.isEmpty {
+            base = base.filter { d in
+                [d.name, d.udid, d.runtime, d.setLabel, d.state, d.statusText].contains { $0.lowercased().contains(q) }
+            }
+        }
         guard let k = sortKey else { return base }
         return base.sorted { a, b in
             if less(a, b, k) != less(b, a, k) { return ascending ? less(a, b, k) : less(b, a, k) }
@@ -54,18 +63,41 @@ struct ContentView: View {
             return a.udid < b.udid   // stabile Reihenfolge bei Gleichstand
         }
     }
-    var running: Int { store.devices.filter { $0.isRunning }.count }
-    var idleClones: Int { store.devices.filter { $0.setPath != nil && !$0.isRunning }.count }
+    var selected: [Device] { store.visible.filter { selection.contains($0.id) } }
+    var running: Int { store.visible.filter { $0.isRunning }.count }
+    var idleClones: Int { store.visible.filter { $0.setPath != nil && !$0.isRunning }.count }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Text("\(running) aktiv / \(store.devices.count) gesamt").font(.headline)
+                Text("\(running) aktiv / \(store.visible.count) gesamt" + (query.isEmpty ? "" : " · \(shown.count) Treffer")).font(.headline)
                 Text("Load \(store.load)").foregroundStyle(.secondary)
                 Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Suchen (enthält …)", text: $query).textFieldStyle(.plain).frame(width: 190)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.6)))
                 Toggle("Nur laufende", isOn: $store.onlyRunning)
                 Toggle("Vorschau", isOn: $store.showPreview)
             }.padding(10)
+            if !selection.isEmpty {
+                HStack(spacing: 10) {
+                    Text("\(selected.count) ausgewählt").fontWeight(.semibold)
+                    Button("■ Stop") { store.bulk("shutdown", selected.filter { $0.state == "Booted" }) }
+                        .disabled(!selected.contains { $0.state == "Booted" })
+                    Button("▶ Start") { store.bulk("boot", selected.filter { $0.state == "Shutdown" }) }
+                        .disabled(!selected.contains { $0.state == "Shutdown" })
+                    Button("Löschen", role: .destructive) { confirmBulkDelete = true }
+                        .disabled(!selected.contains { $0.state == "Shutdown" })
+                    Button("Auswahl aufheben") { selection = [] }
+                    Spacer()
+                }.padding(.horizontal, 12).padding(.vertical, 5).background(.quaternary)
+            }
             Divider()
             HStack(spacing: 10) {
                 ProgressView(value: store.progress ?? 1).frame(maxWidth: 260)
@@ -92,7 +124,7 @@ struct ContentView: View {
                     Text("Lade Simulatoren … \(store.progressText)").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-            List {
+            List(selection: $selection) {
                 ForEach(shown) { d in row(d) }
             }
             }
@@ -115,6 +147,15 @@ struct ContentView: View {
                 Button(role: .destructive) { confirmPurge = true } label: { Label("Test-Klone löschen", systemImage: "trash") }
                     .disabled(idleClones == 0)
             }
+        }
+        .confirmationDialog("\(selected.filter { $0.state == "Shutdown" }.count) ausgewählte Geräte löschen?", isPresented: $confirmBulkDelete) {
+            Button("Löschen", role: .destructive) {
+                store.bulk("delete", selected.filter { $0.state == "Shutdown" }); selection = []
+            }
+        } message: {
+            Text(selected.contains { $0.setPath == nil && $0.state == "Shutdown" }
+                 ? "Achtung: Die Auswahl enthält Standard-Simulatoren. Apps und Daten gehen verloren."
+                 : "Nur gestoppte Geräte werden gelöscht.")
         }
         .confirmationDialog("Alle \(running) laufenden Simulatoren stoppen?", isPresented: $confirmStopAll) {
             Button("Alle stoppen", role: .destructive) { store.stopAll() }
@@ -181,8 +222,11 @@ struct ContentView: View {
                 }
                 Button("Reset") { confirmErase = d }.disabled(d.state != "Shutdown")
                 Button("Löschen", role: .destructive) { confirmDelete = d }.disabled(d.state != "Shutdown")
-            }.fixedSize().layoutPriority(2).disabled(store.busy)
+            }.fixedSize().layoutPriority(2)
         }
         .padding(.vertical, 3)
+        .contextMenu {
+            Button("UDID kopieren") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.udid, forType: .string) }
+        }
     }
 }

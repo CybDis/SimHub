@@ -161,6 +161,9 @@ final class Store: ObservableObject {
     @Published var progressText = ""
     @Published var loadedOnce = false
     @Published var refreshing = false
+    @Published var hidden: Set<String> = []   // gerade gelöschte Geräte: sofort ausblenden
+    private var pending = 0
+    var visible: [Device] { devices.filter { !hidden.contains($0.udid) } }
     private var timer: Timer?
 
     func start() {
@@ -206,7 +209,7 @@ final class Store: ObservableObject {
     }
 
     func act(_ action: String, _ d: Device) {
-        perform("\(action) \(d.name)") { _ in
+        perform("\(action) \(d.name)", hide: action == "delete" ? [d.udid] : []) { _ in
             if action == "open" {
                 return Sh.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", d.udid])
             }
@@ -214,8 +217,22 @@ final class Store: ObservableObject {
         }
     }
 
+    func bulk(_ action: String, _ devs: [Device]) {
+        let hide: Set<String> = action == "delete" ? Set(devs.map(\.udid)) : []
+        let label = ["shutdown": "stoppen", "boot": "starten", "delete": "löschen"][action] ?? action
+        perform("\(devs.count) Geräte \(label)", hide: hide) { rep in
+            var fail = 0
+            for (i, d) in devs.enumerated() {
+                rep(Double(i) / Double(max(devs.count, 1)), "\(d.name) (\(i + 1)/\(devs.count))")
+                let r = Sh.simctl(d.setPath, [action, d.udid])
+                if !(r.code == 0 || r.code == 149 || r.code == 164) { fail += 1 }
+            }
+            return (Int32(fail), "", "\(fail) fehlgeschlagen")
+        }
+    }
+
     func stopAll() {
-        let running = devices.filter { $0.isRunning }
+        let running = visible.filter { $0.isRunning }
         perform("\(running.count) Geräte stoppen") { rep in
             var fail = 0
             for (i, d) in running.enumerated() {
@@ -227,8 +244,8 @@ final class Store: ObservableObject {
     }
 
     func deleteIdle(_ set: String) {
-        let victims = devices.filter { $0.setLabel == set && !$0.isRunning && $0.setPath != nil }
-        perform("\(victims.count) Klone löschen") { rep in
+        let victims = visible.filter { $0.setLabel == set && !$0.isRunning && $0.setPath != nil }
+        perform("\(victims.count) Klone löschen", hide: Set(victims.map(\.udid))) { rep in
             var fail = 0
             for (i, d) in victims.enumerated() {
                 rep(Double(i) / Double(max(victims.count, 1)), "Lösche \(d.name) (\(i + 1)/\(victims.count))")
@@ -238,8 +255,9 @@ final class Store: ObservableObject {
         }
     }
 
-    private func perform(_ l: String, _ work: @escaping @Sendable (@Sendable (Double, String) -> Void) -> (code: Int32, out: String, err: String)) {
-        busy = true; message = "\(l) …"; report(0, l)
+    private func perform(_ l: String, hide: Set<String> = [], _ work: @escaping @Sendable (@Sendable (Double, String) -> Void) -> (code: Int32, out: String, err: String)) {
+        pending += 1; busy = true; hidden.formUnion(hide)
+        message = "\(l) …"; report(0, l)
         Task.detached { [weak self] in
             let rep: @Sendable (Double, String) -> Void = { v, t in
                 DispatchQueue.main.async { self?.report(v, t) }
@@ -247,10 +265,12 @@ final class Store: ObservableObject {
             let r = work(rep)
             await MainActor.run {
                 guard let self else { return }
-                self.busy = false
+                self.pending -= 1; self.busy = self.pending > 0
                 let ok = r.code == 0 || r.code == 149 || r.code == 164
                 self.message = ok ? "✓ \(l)" : "✗ \(l): \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
-                self.report(1, "Fertig")
+                if ok { self.devices.removeAll { hide.contains($0.udid) } }
+                self.hidden.subtract(hide)   // bei Fehler erscheinen die Zeilen wieder
+                self.report(self.busy ? 0.5 : 1, "Fertig")
                 self.refresh()
             }
         }
