@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 [[ -f build.local ]] && source ./build.local
 SIGN_ID="${SIMHUB_SIGN_ID:--}"
-VERSION="1.0"
+VERSION="1.0.1"
 
 swift build -c release
 APP=SimHub.app

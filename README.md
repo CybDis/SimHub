@@ -41,7 +41,7 @@ The menu lists the running devices (● running, ◐ booting) and offers *Open S
 
 ## Installation
 
-**Release:** download `SimHub-1.0.zip` from the [releases page](../../releases), unzip it and move `SimHub.app` to `/Applications`. The app is ad-hoc signed and not notarized, so on first launch right-click → *Open*, or run:
+**Release:** download `SimHub-1.0.1.zip` from the [releases page](../../releases), unzip it and move `SimHub.app` to `/Applications`. The app is ad-hoc signed and not notarized, so on first launch right-click → *Open*, or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SimHub.app
@@ -69,6 +69,7 @@ SIMHUB_SIGN_ID="<SHA-1 or name of the identity>"
 | `Sources/SimHub/App.swift` | AppDelegate (main window, Dock behavior, menus), menu bar item, UI |
 | `Sources/SimHub/Model.swift` | Scanner (`simctl`, process/CPU data) and store with actions |
 | `build.sh` | Release build and app bundle |
+| `scripts/make-icon.swift` | Draws the app icon |
 
 ## License
 
