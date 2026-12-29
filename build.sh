@@ -17,6 +17,8 @@ for d in Sources/SimHub/Resources/*.lproj; do
   plutil -lint "$d"/*.strings >/dev/null
   cp -R "$d" $APP/Contents/Resources/
 done
+# App icon; regenerate with scripts/make-icon.swift + iconutil
+cp Sources/SimHub/Resources/AppIcon.icns $APP/Contents/Resources/
 cat > $APP/Contents/Info.plist <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +29,7 @@ cat > $APP/Contents/Info.plist <<PL
 <key>CFBundleDisplayName</key><string>SimHub</string>
 <key>CFBundleIdentifier</key><string>local.simhub</string>
 <key>CFBundleExecutable</key><string>SimHub</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$VERSION</string>

@@ -39,7 +39,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let w = window ?? makeWindow()
         if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        // From the menu bar extra another app is still active, and cooperative activation
+        // (NSApp.activate()) is ignored then. Wait for the menu to close and the policy
+        // change to take effect, then raise the window explicitly.
+        DispatchQueue.main.async {
+            w.orderFrontRegardless()
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private func makeWindow() -> NSWindow {
